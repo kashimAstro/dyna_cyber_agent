@@ -41,7 +41,12 @@ nlohmann::json LlmClient::buildRequest(const ChatRequest& req) const {
 
 Result<ChatResponse> LlmClient::chat(const ChatRequest& req) {
   const std::string body = buildRequest(req).dump();
-  auto r = http_.postJson(cfg_.url + "/v1/chat/completions", body, headers(), req.timeout.count() > 0 ? req.timeout : cfg_.timeout);
+  // The reply is generated in one piece: a slow server needs time proportional to the tokens it may write, so the
+  // wait is never shorter than max_tokens at the slowest speed accepted (and never longer than an hour).
+  std::chrono::seconds wait = req.timeout.count() > 0 ? req.timeout : cfg_.timeout;
+  const std::chrono::seconds floor_wait(std::min<long>(3600, static_cast<long>(req.max_tokens) / std::max(1, cfg_.slow_tokens_per_second) + 60));
+  if (wait < floor_wait) wait = floor_wait;
+  auto r = http_.postJson(cfg_.url + "/v1/chat/completions", body, headers(), wait);
   if (!r) return err(r.error());
   const HttpResponse& resp = r.value();
   if (resp.status != 200) {

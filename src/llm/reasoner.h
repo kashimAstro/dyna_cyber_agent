@@ -16,7 +16,7 @@ struct ReasonerOptions {
   std::string admin_focus;
   size_t max_findings_per_call = 8;
   size_t context_tokens = 32768;
-  int max_tokens = 4096;
+  int max_tokens = 6144;
   int max_retries = 2;                              // on transport / server errors
   std::chrono::milliseconds retry_delay{2000};
   int breaker_threshold = 3;                        // consecutive failed calls before backing off

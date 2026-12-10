@@ -5,13 +5,23 @@
 namespace agent {
 namespace {
 
-constexpr size_t kMaxResponse = 8u << 20;
+// A page of 1000 NVD records (with their CPE configurations) is often 8-15 MB once decoded: the limit only protects the process
+// from a runaway server, it must stay well above that.
+constexpr size_t kMaxResponse = 64u << 20;
+
+struct Sink {
+  std::string* body;
+  bool too_large = false;
+};
 
 size_t onWrite(char* ptr, size_t size, size_t nmemb, void* userdata) {
-  auto* out = static_cast<std::string*>(userdata);
+  auto* sink = static_cast<Sink*>(userdata);
   const size_t n = size * nmemb;
-  if (out->size() + n > kMaxResponse) return 0;  // abort the transfer: response too large
-  out->append(ptr, n);
+  if (sink->body->size() + n > kMaxResponse) {  // abort the transfer: response too large
+    sink->too_large = true;
+    return 0;
+  }
+  sink->body->append(ptr, n);
   return n;
 }
 
@@ -25,13 +35,15 @@ Result<HttpResponse> CurlHttpClient::perform(const std::string& url, const std::
   CURL* c = curl_easy_init();
   if (!c) return err("curl_easy_init failed");
   HttpResponse resp;
+  Sink sink{&resp.body};
   curl_slist* hl = nullptr;
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
 
   curl_easy_setopt(c, CURLOPT_URL, url.c_str());
   curl_easy_setopt(c, CURLOPT_HTTPHEADER, hl);
   curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onWrite);
-  curl_easy_setopt(c, CURLOPT_WRITEDATA, &resp.body);
+  curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+  curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");  // gzip/deflate when the server offers it (curl decodes before onWrite)
   curl_easy_setopt(c, CURLOPT_TIMEOUT, static_cast<long>(timeout.count()));
   curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
   curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
@@ -51,6 +63,7 @@ Result<HttpResponse> CurlHttpClient::perform(const std::string& url, const std::
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &resp.status);
   curl_slist_free_all(hl);
   curl_easy_cleanup(c);
+  if (sink.too_large) return err("http: response larger than " + std::to_string(kMaxResponse >> 20) + " MB");
   if (rc != CURLE_OK) return err(std::string("http: ") + curl_easy_strerror(rc));
   return resp;
 }

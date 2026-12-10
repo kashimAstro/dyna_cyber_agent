@@ -56,6 +56,9 @@ struct CollectorOptions {
   std::vector<std::string> log_paths;  // empty = autodetect
   bool log_templates = false;          // learn the shape of log messages no parser understands (analysis.logs.templates)
   size_t log_templates_per_cycle = 25;
+  std::vector<std::string> mail_dirs;     // Maildir "new" directories (wildcards allowed) whose message headers the `mailhdr` collector inspects; empty = collector off
+  std::vector<std::string> mail_domains;  // domains this mail server handles (spoofing / look-alike detection)
+  bool log_services = true;            // also read the mail, database and DNS-server logs that exist (analysis.logs.services)
   int log_backfill_kb = 0;             // on first sight of a log, also read this much of its tail (0 = start at the end)
   IStateStore* state = nullptr;
   const VulnContext* vuln = nullptr;  // only the `vulns` collector uses it

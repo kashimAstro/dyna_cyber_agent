@@ -96,7 +96,7 @@ Result<AnalysisResult> Analyzer::analyze(const Snapshot& snap) {
       f.fingerprint = rule.id + "|" + snap.target + "|" + f.stable_key;
 
       // A new program / restarted service right after a package upgrade: say so (log events and vulnerabilities are not "things that appear").
-      if (opts_.explain_updates && snap.collector != "logs" && snap.collector != "vulns" && snap.collector != "integrity" && snap.collector != "packages") {
+      if (opts_.explain_updates && snap.collector != "logs" && snap.collector != "mailhdr" && snap.collector != "vulns" && snap.collector != "integrity" && snap.collector != "packages") {
         const auto first = store_.firstSeenOf(f.fingerprint);
         const int64_t first_seen = first && first.value() ? *first.value() : snap.ts;
         if (auto e = explainByUpdate(store_, snap.target, f.evidence, first_seen, opts_.explain_window)) applyExplanation(f, *e);
@@ -115,7 +115,7 @@ Result<AnalysisResult> Analyzer::analyze(const Snapshot& snap) {
 
   // State collectors describe the machine as it is now: a finding they no longer reproduce is resolved.
   // Event collectors (logs) describe history, so their findings stay until someone closes them.
-  if (snap.collector != "logs") {
+  if (snap.collector != "logs" && snap.collector != "mailhdr") {
     auto open = store_.openFingerprints(snap.target, snap.collector);
     if (!open) return err(open.error());
     std::vector<int64_t> gone;

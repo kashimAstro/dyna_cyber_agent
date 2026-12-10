@@ -69,6 +69,8 @@ TEST_CASE("analysis, groups and threat intelligence settings") {
   REQUIRE(d.analysis.travel_max_kmh == Approx(900));
   REQUIRE(d.vuln.epss);
   REQUIRE(d.vuln.exposure);
+  REQUIRE(d.vuln.kev_product_days == 45);
+  REQUIRE(d.vuln.max_listed == 1000);
   REQUIRE(d.threat_intel.enabled);
   REQUIRE(d.threat_intel.lists.size() == defaultThreatLists().size());  // the built-in set
   REQUIRE(d.threat_intel.lists[0].name == "feodo");
@@ -81,7 +83,7 @@ analysis:
   logs: {templates: false, max_new_per_cycle: 10}
   outbound: {beaconing: false, new_countries: false, traffic_spikes: false}
   travel: {enabled: false, max_speed_kmh: 600, min_distance_km: 300}
-vuln: {epss: false, exposure: false, epss_url: "https://mirror.example/epss-{date}.csv.gz"}
+vuln: {epss: false, exposure: false, kev_product_days: 7, max_listed: 2500, epss_url: "https://mirror.example/epss-{date}.csv.gz"}
 threat_intel:
   enabled: true
   refresh_every: 6h
@@ -103,12 +105,18 @@ threat_intel:
   REQUIRE_FALSE(c.analysis.travel);
   REQUIRE(c.analysis.travel_min_km == Approx(300));
   REQUIRE_FALSE(c.vuln.epss);
+  REQUIRE(c.vuln.kev_product_days == 7);
+  REQUIRE(c.vuln.max_listed == 2500);
   REQUIRE(c.vuln.epss_url == "https://mirror.example/epss-{date}.csv.gz");
   REQUIRE(c.threat_intel.lists.size() == 1);
   REQUIRE(c.threat_intel.lists[0].category == "c2");
   REQUIRE(c.threat_intel.refresh_every.count() == 6 * 3600);
 
   auto bad = [&](const std::string& y) { return parseConfig(y + tgt).ok(); };
+  REQUIRE_FALSE(bad("vuln: {kev_product_days: 400}\n"));
+  REQUIRE_FALSE(bad("vuln: {max_listed: 10}\n"));
+  REQUIRE_FALSE(bad("vuln: {max_listed: 6000}\n"));
+  REQUIRE_FALSE(bad("vuln: {kev_product_days: -1}\n"));
   REQUIRE_FALSE(bad("analysis: {peers: {min_group_size: 2}}\n"));        // two machines have no majority
   REQUIRE_FALSE(bad("analysis: {peers: {min_share: 0.5}}\n"));
   REQUIRE_FALSE(bad("analysis: {incidents: {min_findings: 1}}\n"));

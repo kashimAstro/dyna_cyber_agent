@@ -64,6 +64,7 @@ struct Report {
   std::vector<std::string> intel_lines;               // vulnerability intelligence (digest): feeds, new KEV entries, weakness trends
   std::map<std::string, std::string> cwe_names;       // "CWE-79" -> name, for the CWE ids of the featured findings
   bool llm_enabled = false;
+  bool scoped = false;  // built for an account that sees only some machines: nothing global (feeds, past mails) may be added to it
 };
 
 struct ReportContext {
@@ -77,10 +78,11 @@ struct ReportContext {
   std::map<std::string, int64_t> intervals;  // "target|collector" -> expected seconds between snapshots
   std::function<std::string(const std::string&)> cwe_name;                // optional: richer than the built-in table (downloaded catalog)
   std::function<std::vector<std::string>(int64_t, int64_t)> intel;        // optional: lines for the digest's intelligence section
+  std::function<bool(const std::string&)> visible;                        // optional: only the machines it accepts appear (a console account with a limited scope)
 };
 
 // Findings of the "vulns" collector, shown in their own section.
-inline bool isVulnFinding(const Finding& f) { return f.collector == "vulns"; }
+inline bool isVulnFinding(const Finding& f) { return f.collector == "vulns" && f.obs_type != "vuln.coverage"; }  // "vuln.coverage" findings are blind-spot warnings: ordinary findings
 inline bool hasTag(const Finding& f, const char* tag) {
   for (const auto& t : f.tags) if (t == tag) return true;
   return false;

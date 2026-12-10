@@ -412,3 +412,54 @@ TEST_CASE("every address that touches the machine is tracked, even below the ale
   const auto again = an.drain(1001);
   REQUIRE(std::none_of(again.begin(), again.end(), [](const Observation& o) { return o.type == "log.source"; }));
 }
+
+TEST_CASE("sources remember what an address asked for on the web server") {
+  LogAnalyzer an;
+  std::vector<std::string> web;
+  web.push_back(webLine("200.138.46.111", "/wp-login.php?redirect_to=https://secret.example/?token=abc123", 404, "curl/8.5.0"));
+  web.push_back(webLine("200.138.46.111", "/wp-login.php?redirect_to=other", 404, "curl/8.5.0"));  // same path, query ignored: one entry, counted twice
+  web.push_back(webLine("200.138.46.111", "/.env", 403));
+  web.push_back(webLine("200.138.46.111", "/index.html", 200));                                    // an ordinary request is not stored
+  web.push_back(webLine("198.51.100.7", "/search?q=1' OR '1'='1", 200));                           // attack-looking, answered 200
+  for (int i = 0; i < 20; ++i) web.push_back(webLine("198.51.100.66", "/p" + std::to_string(i), 404));  // many distinct paths: the cap holds
+  an.feedWeb("/var/log/nginx/access.log", web, 100);
+  const auto out = an.drain(100);
+  auto src = [&](const std::string& ip) -> const Observation* {
+    for (const auto& o : out) if (o.type == "log.source" && o.data["src_ip"] == ip) return &o;
+    return nullptr;
+  };
+
+  const auto* a = src("200.138.46.111");
+  REQUIRE(a);
+  REQUIRE(a->data["web_4xx"] == 3);
+  const auto& w = a->data["web"];
+  REQUIRE(w.size() == 2);
+  REQUIRE(w[0]["status"] == 404);
+  REQUIRE(w[0]["method"] == "GET");
+  REQUIRE(w[0]["path"] == "/wp-login.php?...");  // the query string (it can carry tokens) is replaced by "?..."
+  REQUIRE(w[0]["count"] == 2);
+  REQUIRE(w[0]["ua"] == "curl/8.5.0");
+  REQUIRE(w[1]["path"] == "/.env");
+  REQUIRE(a->data.dump().find("abc123") == std::string::npos);
+  REQUIRE(a->data.dump().find("secret.example") == std::string::npos);
+
+  const auto* b = src("198.51.100.7");
+  REQUIRE(b);
+  REQUIRE(b->data["web"].size() == 1);
+  REQUIRE_FALSE(std::string(b->data["web"][0]["categories"]).empty());  // classified as an attack although it got a 200
+
+  const auto* c = src("198.51.100.66");
+  REQUIRE(c);
+  REQUIRE(c->data["web_4xx"] == 20);
+  REQUIRE(c->data["web"].size() == 6);  // LogAnalyzer::kMaxWebSamples
+}
+
+TEST_CASE("sources: control characters in a request never reach the stored sample") {
+  LogAnalyzer an;
+  an.feedWeb("access", {webLine("203.0.113.5", "/a\x1b[31mb", 404, "bad\x07" "agent")}, 100);
+  for (const auto& o : an.drain(100)) {
+    if (o.type != "log.source") continue;
+    const std::string d = o.data["web"][0]["path"].get<std::string>() + o.data["web"][0]["ua"].get<std::string>();
+    for (unsigned char ch : d) REQUIRE(ch >= 0x20);
+  }
+}

@@ -1,6 +1,8 @@
 #include <spdlog/spdlog.h>
+#include <sqlite3.h>
 
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
@@ -71,7 +73,8 @@ void usage() {
                "  --reopen <id>        take an accepted finding back (it is open again and may alert again)\n"
                "  --geo-update         download the offline IP location database (DB-IP City Lite) used by the attack map\n"
                "  --geo-import <file>  build that database from a CSV (or .csv.gz) you downloaded yourself\n"
-               "  --geo-status         show the location database in use\n"
+               "  --geo-status         show the location and network-owner (ASN) databases in use\n"
+               "  --asn-import <file>  build the network-owner database from a DB-IP \"IP to ASN Lite\" CSV (or .csv.gz) you downloaded yourself\n"
                "  --web                serve only the local web console (no collection); the daemon serves it too when web.enabled\n"
                "  --incidents          chain the open findings into incidents now and list them\n"
                "  --intel-update       download the public threat-intelligence IP lists now\n"
@@ -81,6 +84,7 @@ void usage() {
                "  --analyze            ask the LLM to assess open findings that have no assessment yet\n"
                "  --llm-prompt         print the exact prompt that would be sent to the LLM (no network)\n"
                "  --llm-ping           check that llama-server is reachable and ready\n"
+               "  --llm-synth-test     ask the model for the AI report of the mails now and print it, or the exact reason it fails\n"
                "  --report-preview <alert|digest|test> [--out <dir>]\n"
                "                       render the mail as .html/.txt files; sends nothing\n"
                "  --send-test-mail     send a test mail to the configured recipients\n"
@@ -127,6 +131,8 @@ agent::Result<std::unique_ptr<LlmRuntime>> buildLlm(const agent::Config& cfg) {
   o.max_findings_per_call = static_cast<size_t>(cfg.llm.max_findings_per_call);
   o.context_tokens = static_cast<size_t>(cfg.llm.context_tokens);
   o.max_tokens = cfg.llm.max_tokens;
+  o.synthesis_max_tokens = cfg.llm.synthesis_max_tokens;
+  o.synthesis_timeout = cfg.llm.synthesis_timeout;
   rt->reasoner = std::make_unique<agent::Reasoner>(*rt->client, o);
   return rt;
 }
@@ -188,6 +194,8 @@ agent::ReportContext reportContext(const agent::Config& cfg, VulnRuntime* vr = n
 // the JSON API and the HTTP server. Member order matters: the server stops first, then running jobs finish.
 struct WebRuntime {
   std::unique_ptr<agent::GeoDb> geo;
+  std::unique_ptr<agent::AsnDb> asn;
+  std::unique_ptr<agent::ThreatIntel> own_intel;  // only when the console runs alone (--web): the agent's own copy is shared otherwise
   std::unique_ptr<LlmRuntime> llm;
   std::unique_ptr<agent::WebApi> api;
   agent::HttpServer server;
@@ -217,7 +225,7 @@ agent::Result<std::string> loadWebToken(const agent::Config& cfg) {
   return tok;
 }
 
-agent::Result<std::unique_ptr<WebRuntime>> startWeb(const agent::Config& cfg, agent::Store& store, VulnRuntime* vr) {
+agent::Result<std::unique_ptr<WebRuntime>> startWeb(const agent::Config& cfg, agent::Store& store, VulnRuntime* vr, agent::ThreatIntel* shared_intel = nullptr) {
   auto tok = loadWebToken(cfg);
   if (!tok) return agent::err(tok.error());
   auto rt = std::make_unique<WebRuntime>();
@@ -225,13 +233,24 @@ agent::Result<std::unique_ptr<WebRuntime>> startWeb(const agent::Config& cfg, ag
     auto g = agent::GeoDb::open(cfg.geo.db_path.empty() ? cfg.state_dir + "/geo.db" : cfg.geo.db_path);
     if (g) rt->geo = std::move(g.value());
     else spdlog::warn("attack map without locations: {}", g.error());
+    auto a = agent::AsnDb::open(cfg.geo.asn_db_path.empty() ? cfg.state_dir + "/asn.db" : cfg.geo.asn_db_path);
+    if (a) rt->asn = std::move(a.value());
   }
   agent::WebApi::Deps d;
   d.geo = rt->geo.get();
+  d.asn = rt->asn.get();
+  d.intel = shared_intel;
+  if (!d.intel && cfg.threat_intel.enabled) {
+    const auto& tc = cfg.threat_intel;
+    rt->own_intel = std::make_unique<agent::ThreatIntel>(tc.dir.empty() ? cfg.state_dir + "/intel" : tc.dir, tc.lists);
+    rt->own_intel->load();
+    d.intel = rt->own_intel.get();
+  }
   d.store = &store;
   d.cfg = cfg;
   d.report_ctx = reportContext(cfg, vr, &store);
   d.token = tok.value();
+  d.session_hours = cfg.web.session_hours;
   d.version = AGENT_VERSION;
   if (cfg.llm.enabled) {
     auto l = buildLlm(cfg);
@@ -283,7 +302,30 @@ int selfTest() {
 
 }  // namespace
 
+
+// SQLite reports what really failed behind a bare "disk I/O error" (the system call, the file, errno) only through its log
+// callback: send it to our log. Must be installed before SQLite is first used.
+static void sqliteLog(void*, int code, const char* msg) {
+  const int primary = code & 0xff;
+  if (primary == SQLITE_NOTICE) { spdlog::info("sqlite: {}", msg); return; }  // e.g. "recovered N frames from WAL file"
+  // Only the failures of the storage itself: SQL errors (constraints, "duplicate column" of the migrations...) are the
+  // callers' business and are reported by them.
+  if (primary != SQLITE_IOERR && primary != SQLITE_CORRUPT && primary != SQLITE_FULL && primary != SQLITE_CANTOPEN &&
+      primary != SQLITE_PROTOCOL && primary != SQLITE_NOTADB && primary != SQLITE_READONLY && primary != SQLITE_NOMEM) return;
+  static std::mutex mu;
+  static std::string last;
+  static std::chrono::steady_clock::time_point last_at{};
+  const std::lock_guard<std::mutex> lock(mu);
+  const auto now = std::chrono::steady_clock::now();
+  const std::string line = "sqlite (" + std::to_string(code) + "): " + msg;
+  if (line == last && now - last_at < std::chrono::minutes(1)) return;  // the same failure every few seconds: once a minute
+  last = line;
+  last_at = now;
+  spdlog::error("{}", line);
+}
+
 int main(int argc, char** argv) {
+  sqlite3_config(SQLITE_CONFIG_LOG, sqliteLog, nullptr);
   std::string config_path, mode, out_dir, preview_kind, ssh_target, vuln_arg;
   int64_t id_arg = 0;
   bool all = false;
@@ -322,6 +364,10 @@ int main(int argc, char** argv) {
       if (!mode.empty()) { usage(); return 2; }
       mode = a;
       out_dir = argv[++i];  // the file to import
+    } else if (a == "--asn-import" && i + 1 < argc) {
+      if (!mode.empty()) { usage(); return 2; }
+      mode = a;
+      out_dir = argv[++i];  // the file to import
     } else if (a == "--all") {
       all = true;
     } else if (a == "--note" && i + 1 < argc) {
@@ -336,7 +382,7 @@ int main(int argc, char** argv) {
       id_arg = static_cast<int64_t>(*v);
       mode = a;
     } else if (a == "--check" || a == "--once" || a == "--events" || a == "--baseline-status" || a == "--baseline-lock" ||
-               a == "--analyze" || a == "--llm-prompt" || a == "--llm-ping" ||
+               a == "--analyze" || a == "--llm-prompt" || a == "--llm-ping" || a == "--llm-synth-test" ||
                a == "--send-test-mail" || a == "--notifications" || a == "--vuln-status" || a == "--web" || a == "--geo-update" || a == "--geo-status" || a == "--incidents" || a == "--intel-update" || a == "--intel-status") {
       if (!mode.empty()) { usage(); return 2; }
       mode = a;
@@ -353,6 +399,21 @@ int main(int argc, char** argv) {
     return 1;
   }
   agent::logger::init(cfg.value().log_level, cfg.value().log_file);
+  // SQLite spills big sorts to temporary files. Its default places (/var/tmp, /tmp) are READ-ONLY for a service started
+  // with systemd's ProtectSystem=strict, and then every large query fails with "disk I/O error". Use a directory inside
+  // state_dir, which the agent can always write. (Set before any database is opened.)
+  {
+    static std::string sqlite_tmp;
+    sqlite_tmp = cfg.value().state_dir + "/tmp";
+    std::error_code ec;
+    std::filesystem::create_directories(sqlite_tmp, ec);
+    if (!ec) {
+      std::filesystem::permissions(sqlite_tmp, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
+      sqlite3_temp_directory = sqlite3_mprintf("%s", sqlite_tmp.c_str());
+    } else {
+      spdlog::warn("cannot create {} for SQLite's temporary files: {}", sqlite_tmp, ec.message());
+    }
+  }
   agent::SshTransport::setCancelFlag(&g_stop);  // SIGTERM must not wait for a slow remote host
 
   if (mode == "--ssh-test") {
@@ -429,8 +490,8 @@ int main(int argc, char** argv) {
     }
     {
       const auto& an = cfg.value().analysis;
-      spdlog::info("analysis: explain_updates={} incidents={} peers={} log_templates={} beaconing={} new_countries={} traffic_spikes={} travel={}", an.explain_updates, an.incidents, an.peers,
-                   an.log_templates, an.beaconing, an.outbound_countries, an.traffic_spikes, an.travel);
+      spdlog::info("analysis: explain_updates={} incidents={} peers={} log_templates={} log_services={} beaconing={} new_countries={} traffic_spikes={} travel={}", an.explain_updates, an.incidents, an.peers,
+                   an.log_templates, an.log_services, an.beaconing, an.outbound_countries, an.traffic_spikes, an.travel);
       std::map<std::string, std::vector<std::string>> groups;
       for (const auto& t : cfg.value().targets) if (!t.group.empty()) groups[t.group].push_back(t.name);
       for (const auto& [g, members] : groups) {
@@ -595,6 +656,19 @@ int main(int argc, char** argv) {
                   << stt.value().cpe_rows << " CPE ranges, " << stt.value().osv_vulns << " OSV advisories cached, " << stt.value().epss << " EPSS scores\n";
       }
       std::cout << "last sync     : NVD " << when("nvd_last_sync") << " | KEV " << when("kev_last_sync") << " | CWE " << when("cwe_last_sync") << " | EPSS " << when("epss_last_sync") << "\n";
+      {
+        // the same test the `vulns` collector applies (rules VULN-020...): a feed that stopped makes "no vulnerabilities" untrustworthy
+        const int64_t limit = std::max<int64_t>(3 * cfg.value().vuln.refresh_every.count(), 24 * 3600);
+        const int64_t now_s = nowTs();
+        std::string stale;
+        for (const auto& [name, key, on] : std::vector<std::tuple<const char*, const char*, bool>>{{"KEV", "kev_last_sync", cfg.value().vuln.kev}, {"NVD", "nvd_last_sync", cfg.value().vuln.nvd}, {"EPSS", "epss_last_sync", cfg.value().vuln.epss}}) {
+          if (!on) continue;
+          auto m = vr->db->getMeta(key);
+          const bool never = !(m && m.value() && !m.value()->empty());
+          if (never || now_s - std::stoll(*m.value()) > limit) stale += std::string(stale.empty() ? "" : ", ") + name + (never ? " (never completed)" : "");
+        }
+        if (!stale.empty()) std::cout << "  WARNING     : feed(s) not up to date: " << stale << " (limit " << limit / 3600 << " h). Results below can miss recent vulnerabilities: run --vuln-sync all and read the error.\n";
+      }
       if (auto c = vr->db->getMeta("nvd_cursor"); c && c.value() && !c.value()->empty()) std::cout << "NVD position  : modifications up to " << agent::formatNvdTime(std::stoll(*c.value())) << " UTC";
       if (auto rs = vr->db->getMeta("nvd_resume"); rs && rs.value() && !rs.value()->empty()) std::cout << "  (a download is in progress and will resume)";
       std::cout << "\n";
@@ -612,6 +686,7 @@ int main(int argc, char** argv) {
           if (inv) {
             const auto eco = agent::osvEcosystem(inv->os);
             std::cout << "  matching    : " << (eco ? "OSV " + *eco + " (distribution advisories)" : "no OSV coverage for this OS: upstream-version matching only (less accurate)") << "\n";
+            if (!eco && cfg.value().vuln.cpe_match == "never") std::cout << "  WARNING     : vuln.cpe_match is never and OSV does not cover this OS: NO vulnerability matching is done here\n";
           }
         } else {
           std::cout << "  inventory   : none yet (collector 'packages' has not run)\n";
@@ -668,6 +743,7 @@ int main(int argc, char** argv) {
       if (!out) { std::cout << "  FAILED: " << out.error() << "\n"; continue; }
       for (const auto& w : out.value().warnings) std::cout << "  ! " << w << "\n";
       for (const auto& o : out.value().observations) {
+        if (o.type == "vuln.coverage") std::cout << "  ! BLIND SPOT: " << o.data.value("issue", std::string()) << "\n";
         if (o.type == "vuln.summary") {
           const auto& d = o.data;
           std::cout << "  " << d.value("matches", 0) << " matches (" << d.value("kev_matches", 0) << " actively exploited); critical " << d["by_severity"].value("critical", 0) << ", high "
@@ -783,19 +859,60 @@ int main(int argc, char** argv) {
   }
 
   // ---- attack map: location database ---------------------------------------------
-  if (mode == "--geo-update" || mode == "--geo-import" || mode == "--geo-status") {
+  if (mode == "--geo-update" || mode == "--geo-import" || mode == "--geo-status" || mode == "--asn-import") {
     const std::string dbp = cfg.value().geo.db_path.empty() ? cfg.value().state_dir + "/geo.db" : cfg.value().geo.db_path;
+    const std::string asn_dbp = cfg.value().geo.asn_db_path.empty() ? cfg.value().state_dir + "/asn.db" : cfg.value().geo.asn_db_path;
+    // the network-owner database (DB-IP "IP to ASN Lite"): same monthly file scheme as the city one
+    const auto importAsn = [&](const std::string& csv_in, const std::string& label_in, bool download) -> int {
+      std::string csv = csv_in, label = label_in;
+      if (download) {
+        const std::time_t t = static_cast<std::time_t>(nowTs());
+        std::tm tm{};
+        gmtime_r(&t, &tm);
+        int y = tm.tm_year + 1900, m = tm.tm_mon + 1;
+        csv = cfg.value().state_dir + "/asn-download.csv.gz";
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+          const std::string url = agent::dbipAsnUrl(y, m);
+          std::cout << "downloading " << url << " (about 30 MB)...\n";
+          long status = 0;
+          auto d = agent::downloadFile(url, csv, std::chrono::seconds(900), &status);
+          if (d) { ok = true; label = "DB-IP ASN Lite " + std::to_string(y) + "-" + (m < 10 ? "0" : "") + std::to_string(m); break; }
+          std::cerr << "  " << d.error() << "\n";
+          if (status != 404) break;
+          if (--m == 0) { m = 12; --y; }
+        }
+        if (!ok) { std::cerr << "network-owner download failed (the map works without it). Get the \"IP to ASN Lite\" CSV from https://db-ip.com/db/download/ip-to-asn-lite and use --asn-import <file>\n"; return 1; }
+      }
+      auto n = agent::AsnDb::importCsv(asn_dbp, csv, label, std::chrono::seconds(nowTs()));
+      if (download) std::remove(csv.c_str());
+      if (!n) { std::cerr << "network-owner import failed: " << n.error() << "\n"; return 1; }
+      std::cout << n.value() << " network ranges imported into " << asn_dbp << "\nIP to ASN data by DB-IP (https://db-ip.com), CC BY 4.0.\n";
+      return 0;
+    };
+    if (mode == "--asn-import") return importAsn(out_dir, "file " + out_dir, false);
     if (mode == "--geo-status") {
+      const auto printAsn = [&] {
+        if (auto a = agent::AsnDb::open(asn_dbp); a && !a.value()->empty()) {
+          const auto ab = a.value()->meta("built_at");
+          std::cout << asn_dbp << ": " << a.value()->meta("ranges").value_or("?") << " network ranges, " << a.value()->meta("source").value_or("?") << ", built "
+                    << (ab ? agent::report::fmtTime(std::stoll(*ab)) : std::string("?")) << "\n";
+        } else {
+          std::cout << "no network-owner (ASN) database at " << asn_dbp << ": run --geo-update (the console shows who owns an address' network once it exists)\n";
+        }
+      };
       auto g = agent::GeoDb::open(dbp);
       if (!g) { spdlog::error("{}", g.error()); return 1; }
       if (g.value()->empty()) {
         std::cout << "no location database at " << dbp << ": run --geo-update (the attack map shows addresses without a position until then)\n";
+        printAsn();
         return 0;
       }
       const auto built = g.value()->meta("built_at");
       std::cout << dbp << ": " << g.value()->meta("ranges").value_or("?") << " ranges, " << g.value()->meta("source").value_or("?") << ", built "
                 << (built ? agent::report::fmtTime(std::stoll(*built)) : std::string("?")) << "\n"
                 << "IP geolocation by DB-IP (https://db-ip.com), CC BY 4.0. City-level positions are approximate.\n";
+      printAsn();
       return 0;
     }
     std::string csv = out_dir, label = "file " + out_dir;
@@ -825,6 +942,7 @@ int main(int argc, char** argv) {
     if (downloaded) std::remove(csv.c_str());
     if (!n) { std::cerr << "import failed: " << n.error() << "\n"; return 1; }
     std::cout << n.value() << " ranges imported into " << dbp << "\nIP geolocation by DB-IP (https://db-ip.com), CC BY 4.0. A running agent picks the new database up within a minute.\n";
+    if (mode == "--geo-update") importAsn("", "", true);  // best effort: the map does not need it
     return 0;
   }
 
@@ -840,7 +958,7 @@ int main(int argc, char** argv) {
   }
 
   // ---- LLM commands -----------------------------------------------------------
-  if (mode == "--llm-ping" || mode == "--analyze" || mode == "--llm-prompt") {
+  if (mode == "--llm-ping" || mode == "--analyze" || mode == "--llm-prompt" || mode == "--llm-synth-test") {
     auto llm = buildLlm(cfg.value());
     if (!llm) { spdlog::error("{}", llm.error()); return 1; }
 
@@ -852,6 +970,34 @@ int main(int argc, char** argv) {
         std::cout << "server context: " << *n << " tokens (configured: " << cfg.value().llm.context_tokens << ")\n";
         if (*n < cfg.value().llm.context_tokens) std::cout << "WARNING: llm.context_tokens exceeds the server context; lower it or raise llama-server -c\n";
       }
+      return 0;
+    }
+
+    if (mode == "--llm-synth-test") {
+      // The AI report of the mails, exactly as the daemon asks for it, on the digest of the last period; prints the answer
+      // or the real reason why the mail would say "model unreachable".
+      const auto ctx = reportContext(cfg.value(), vr.get(), &st);
+      const int64_t now = nowTs();
+      auto rep = agent::buildDigestReport(st, now - cfg.value().alerting.digest_every.count(), now,
+                                          *agent::parseSeverity(cfg.value().alerting.digest_min_severity), ctx);
+      if (!rep) { std::cerr << "cannot build the report: " << rep.error() << "\n"; return 1; }
+      const auto in = agent::makeSynthesisInput(rep.value(), {});
+      std::cout << "report: " << in.items.size() << " finding(s) featured, " << in.carry_over << " carried over; calling "
+                << cfg.value().llm.url << " (max_tokens " << cfg.value().llm.synthesis_max_tokens << ", timeout "
+                << cfg.value().llm.synthesis_timeout.count() << "s)...\n";
+      const auto t0 = std::chrono::steady_clock::now();
+      auto s = llm.value()->reasoner->synthesize(in);
+      const auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+      if (!s) {
+        std::cerr << "AI report FAILED after " << secs << "s: " << s.error() << "\n"
+                  << "  'model reply truncated'  -> raise llm.synthesis_max_tokens (and keep context_tokens above it by 2048+)\n"
+                  << "  'timed out' / curl error -> raise llm.synthesis_timeout, or check llama-server (--llm-ping)\n"
+                  << "  'temporarily disabled'   -> the model failed repeatedly: wait for the pause or restart the agent\n";
+        return 1;
+      }
+      std::cout << "AI report OK in " << secs << "s (model " << s.value().model << ")\n\nHEADLINE: " << s.value().headline
+                << "\n\nSUMMARY: " << s.value().summary << "\n\npriorities: " << s.value().priorities.size()
+                << ", correlations: " << s.value().correlations.size() << "\n";
       return 0;
     }
 
@@ -935,7 +1081,7 @@ int main(int argc, char** argv) {
   }
   std::unique_ptr<WebRuntime> web;
   if (cfg.value().web.enabled) {
-    auto w = startWeb(cfg.value(), *ag_store, vr.get());
+    auto w = startWeb(cfg.value(), *ag_store, vr.get(), ag_intel.get());
     if (!w) spdlog::error("web console not started: {}", w.error());  // monitoring matters more than the console
     else web = std::move(w.value());
   }

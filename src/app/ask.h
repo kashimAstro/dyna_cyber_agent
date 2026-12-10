@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "geo/geo_db.h"
 #include "store/store.h"
 
 namespace agent {
@@ -39,6 +40,7 @@ struct AskContext {
 };
 
 // `targets` empty = every configured machine. Read-only on the database.
-AskContext gatherAskContext(Store& store, const std::vector<std::string>& targets, const std::vector<std::string>& configured, const AskWindow& window);
+// scoped: the asker sees only some machines, so incidents that touch other machines and global counts (mails) are left out.
+AskContext gatherAskContext(Store& store, const std::vector<std::string>& targets, const std::vector<std::string>& configured, const AskWindow& window, bool scoped = false, AsnDb* asn = nullptr);
 
 }  // namespace agent

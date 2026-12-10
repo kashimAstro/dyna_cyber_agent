@@ -407,6 +407,94 @@ std::optional<WebLine> parseWebLine(const std::string& line) {
   return w;
 }
 
+namespace {
+
+// "203.0.113.9:51234", "203.0.113.9", "[2001:db8::1]:51234", "2001:db8::1:51234" (Apache 2.4 prints IPv6 without brackets) -> the address.
+std::string clientAddress(const std::string& c) {
+  if (!c.empty() && c[0] == '[') {
+    const size_t e = c.find(']');
+    return e == std::string::npos ? std::string() : c.substr(1, e - 1);
+  }
+  const size_t colons = static_cast<size_t>(std::count(c.begin(), c.end(), ':'));
+  if (colons == 1) return c.substr(0, c.find(':'));
+  if (colons >= 2 && looksLikeIp(c)) {
+    // "::1:5555" is "::1" + port, but "2001:db8::1" has no port: a trailing group is a port only when what remains is an address too
+    const std::string head = c.substr(0, c.rfind(':'));
+    const std::string port = c.substr(c.rfind(':') + 1);
+    if (!head.empty() && port.size() >= 4 && std::all_of(port.begin(), port.end(), [](unsigned char x) { return std::isdigit(x); }) && looksLikeIp(head)) return head;
+  }
+  return c;
+}
+
+std::string cleanName(const std::string& s) {
+  std::string out;
+  for (unsigned char c : s.substr(0, 64)) out += (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
+  return util::toValidUtf8(out);
+}
+
+}  // namespace
+
+std::optional<WebAuthFail> parseWebErrorLine(const std::string& line) {
+  WebAuthFail f;
+  // Apache: [Sat Nov 21 21:30:00.123456 2026] [auth_basic:error] [pid 1] [client 203.0.113.9:51234] AH01617: user bob: authentication failure for "/secret/": Password Mismatch
+  const size_t cl = line.find("[client ");
+  if (cl != std::string::npos) {
+    const size_t start = cl + 8;
+    size_t ce = line.find(']', start);
+    if (ce != std::string::npos && line.compare(start, 1, "[") == 0) ce = line.find(']', ce + 1);  // "[client [2001:db8::1]:51234]"
+    if (ce == std::string::npos) return std::nullopt;
+    f.ip = clientAddress(line.substr(cl + 8, ce - cl - 8));
+    const std::string msg = line.substr(ce + 1);
+    const size_t fail = msg.find(": authentication failure for \"");
+    const size_t nf = msg.find(" not found: ");
+    size_t u = std::string::npos;
+    if (fail != std::string::npos) {
+      u = msg.rfind("user ", fail);
+      if (u == std::string::npos) return std::nullopt;
+      f.user = msg.substr(u + 5, fail - u - 5);
+      static const std::string kMark = ": authentication failure for \"";
+      const size_t q1 = fail + kMark.size(), q2 = msg.find('"', q1);
+      f.uri = q2 == std::string::npos ? std::string() : msg.substr(q1, q2 - q1);
+      const std::string tail = lower(q2 == std::string::npos ? std::string() : msg.substr(q2));
+      f.reason = tail.find("password mismatch") != std::string::npos ? "password_mismatch" : tail.find("user not found") != std::string::npos ? "unknown_user" : "other";
+    } else if (nf != std::string::npos) {
+      u = msg.rfind("user ", nf);
+      if (u == std::string::npos) return std::nullopt;
+      f.user = msg.substr(u + 5, nf - u - 5);
+      f.uri = std::string(util::trim(msg.substr(nf + 12)));
+      f.reason = "unknown_user";
+    } else {
+      return std::nullopt;
+    }
+  } else {
+    // nginx: 2026/11/21 21:30:00 [error] 1#1: *45 user "bob" was not found in "/etc/nginx/.htpasswd", client: 203.0.113.9, server: x, request: "GET /secret/ HTTP/1.1", host: "x"
+    const size_t cc = line.find(", client: ");
+    if (cc == std::string::npos || line.find("[error]") == std::string::npos) return std::nullopt;
+    const size_t a = line.find("user \"");
+    if (a == std::string::npos || a > cc) return std::nullopt;
+    const size_t b = line.find('"', a + 6);
+    if (b == std::string::npos) return std::nullopt;
+    f.user = line.substr(a + 6, b - a - 6);
+    const std::string rest = line.substr(b + 1, cc - b - 1);
+    if (rest.find("was not found in") != std::string::npos) f.reason = "unknown_user";
+    else if (rest.find("password mismatch") != std::string::npos) f.reason = "password_mismatch";
+    else return std::nullopt;  // "no user/password was provided" is every browser's first request: not a failure
+    const size_t ce = line.find(',', cc + 10);
+    f.ip = line.substr(cc + 10, ce == std::string::npos ? std::string::npos : ce - cc - 10);
+    const size_t rq = line.find("request: \"", cc);
+    if (rq != std::string::npos) {
+      const size_t re = line.find('"', rq + 10);
+      const std::string req = line.substr(rq + 10, re == std::string::npos ? std::string::npos : re - rq - 10);
+      const size_t s1 = req.find(' '), s2 = req.rfind(' ');
+      f.uri = s1 == std::string::npos ? req : req.substr(s1 + 1, s2 > s1 ? s2 - s1 - 1 : std::string::npos);
+    }
+  }
+  if (!looksLikeIp(f.ip)) return std::nullopt;
+  f.user = cleanName(f.user);
+  f.uri = cleanName(f.uri);
+  return f;
+}
+
 std::vector<std::string> classifyWebRequest(const WebLine& w) {
   std::vector<std::string> cats;
   auto add = [&](const char* c) { if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c); };
@@ -440,6 +528,13 @@ std::vector<std::string> classifyWebRequest(const WebLine& w) {
   if (containsAny(raw, {"${jndi:", "$%7bjndi", "%24%7bjndi"}) || containsAny(n, {"${jndi:", "${${", "${lower:", "${upper:", "${env:"}) || contains(lower(w.ua), "${jndi:") ||
       contains(lower(w.referer), "${jndi:"))
     add("log4shell");
+  if (containsAny(n, {"<script", "</script", "javascript:", "onerror=", "onload=", "onmouseover=", "onfocus=", "<svg", "<iframe", "<img ", "alert(", "document.cookie", "document.location", "prompt(", "confirm("}) ||
+      containsAny(raw, {"%3cscript", "%3csvg", "%3ciframe"}))
+    add("xss");
+  if (containsAny(n, {"169.254.169.254", "metadata.google.internal", "/latest/meta-data", "100.100.100.200", "=http://localhost", "=http://127.", "=http://0.0.0.0", "=http://[::1]", "=https://localhost",
+                      "=http://10.", "=http://192.168.", "=http://172.16."}))
+    add("ssrf");
+  if (containsAny(n, {"[$ne]", "[$gt]", "[$lt]", "[$regex]", "[$where]", "[$or]", "[$nin]", "[$exists]", "$where:", "{\"$ne\"", "{\"$gt\"", "{\"$regex\""})) add("nosqli");
   if (contains(w.uri, "() {") || contains(w.ua, "() {") || contains(w.referer, "() {")) add("shellshock");
   if (containsAny(n, {"c99.php", "r57.php", "wso.php", "b374k", "alfa.php", "webshell", "china chopper", "/shell.php", "/cmd.php", "/eval.php", "/backdoor", "/up.php?", "/x.php?", "?cmd=",
                       "&cmd=", "?exec=", "&exec=", "?pass=", "?c=whoami", "=whoami", "=id;"}))

@@ -4,6 +4,7 @@
 
 #include "core/config.h"
 #include "llm/analysis.h"
+#include "llm/ask.h"
 #include "llm/assess.h"
 #include "llm/llm_client.h"
 #include "llm/prompt.h"
@@ -18,11 +19,13 @@ class FakeHttp final : public IHttpClient {
  public:
   std::function<Result<HttpResponse>(const std::string&, const std::string&)> on_post;
   std::vector<std::string> posted_urls, posted_bodies, got_urls;
+  std::chrono::seconds last_timeout{0};
   Result<HttpResponse> get(const std::string& url, const std::vector<std::string>&, std::chrono::seconds) override {
     got_urls.push_back(url);
     return HttpResponse{200, "{}"};
   }
-  Result<HttpResponse> postJson(const std::string& url, const std::string& body, const std::vector<std::string>&, std::chrono::seconds) override {
+  Result<HttpResponse> postJson(const std::string& url, const std::string& body, const std::vector<std::string>&, std::chrono::seconds timeout) override {
+    last_timeout = timeout;
     posted_urls.push_back(url);
     posted_bodies.push_back(body);
     return on_post(url, body);
@@ -451,4 +454,48 @@ TEST_CASE("reasoner: synthesize makes one call for the whole mail and fails clea
   LlmClient c2(llmCfg(), bad);
   Reasoner r2(c2, fastOpts());
   REQUIRE_FALSE(r2.synthesize(in).ok());
+}
+
+TEST_CASE("prompt: addresses on threat lists are linked across services") {
+  Finding a = finding(1);
+  a.rule_id = "LOG-001"; a.obs_type = "log.auth.bruteforce";
+  a.evidence = {{"src_ip", "203.0.113.9"}, {"ti", {{"list", "cins_badguys"}, {"category", "attacker"}}}};
+  Finding b = finding(2);
+  b.rule_id = "LOG-070"; b.obs_type = "log.web.bruteforce";
+  b.evidence = {{"src_ip", "203.0.113.9"}, {"ti", {{"list", "cins_badguys"}, {"category", "attacker"}}}};
+  Finding c = finding(3);  // no list: not part of it
+  const auto h = hostileAddresses({a, b, c});
+  REQUIRE(h.size() == 1);
+  REQUIRE(h[0]["address"] == "203.0.113.9");
+  REQUIRE(h[0]["services_touched"].size() == 2);
+  REQUIRE(h[0]["finding_ids"].size() == 2);
+  const auto p = buildPrompt("web01", {a, b, c}, nlohmann::json::object(), "italiano", "");
+  REQUIRE(p.user.find("hostile_addresses") != std::string::npos);
+  REQUIRE(p.system.find("hostile_addresses") != std::string::npos);
+  REQUIRE(buildPrompt("web01", {c}, nlohmann::json::object(), "italiano", "").user.find("hostile_addresses") == std::string::npos);
+}
+
+TEST_CASE("schema: the worst case of every reply fits the token limits") {
+  REQUIRE(analysisWorstTokens(1) < analysisWorstTokens(4));
+  ReasonerOptions o;
+  // a full batch of the default size is split so that its longest possible answer fits max_tokens
+  REQUIRE(analysisWorstTokens(1) < static_cast<size_t>(o.max_tokens));
+  REQUIRE(schemaWorstTokens(synthesisSchema()) < static_cast<size_t>(LlmConfig{}.synthesis_max_tokens));
+  REQUIRE(schemaWorstTokens(askSchema()) < static_cast<size_t>(LlmConfig{}.synthesis_max_tokens));
+}
+
+TEST_CASE("llm client: a slow server gets time in proportion to the tokens it may write") {
+  FakeHttp http;
+  std::chrono::seconds seen{0};
+  http.on_post = [&](auto&, const std::string&) -> Result<HttpResponse> { return HttpResponse{200, completion("{}")}; };
+  LlmConfig cfg = llmCfg();
+  cfg.timeout = std::chrono::seconds(30);
+  cfg.slow_tokens_per_second = 5;
+  LlmClient client(cfg, http);
+  ChatRequest r;
+  r.max_tokens = 3000;
+  r.schema = nlohmann::json::object();
+  (void)client.chat(r);
+  seen = http.last_timeout;
+  REQUIRE(seen.count() >= 3000 / 5 + 60);
 }

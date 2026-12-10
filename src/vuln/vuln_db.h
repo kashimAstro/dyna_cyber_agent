@@ -28,6 +28,8 @@ class VulnDb {
   Result<std::optional<CveRow>> getCve(const std::string& id);
   Result<std::vector<CveRow>> searchCves(const std::string& text, size_t limit);
   Result<std::vector<CpeRow>> cpeByProduct(const std::string& product);
+  Result<std::vector<CpeRow>> cpeByCve(const std::string& cve);                    // every affected-version range NVD recorded for a CVE (empty: not analysed yet)
+  Result<std::vector<KevProduct>> recentKevProducts(int64_t added_since);          // KEV entries added since `added_since` (unix seconds), with their product
   Result<std::optional<CweRecord>> getCwe(const std::string& id);
   // CWE ids referenced by stored CVEs / KEV entries that we have no (fresh) description for.
   Result<std::vector<std::string>> cweIdsToFetch(int64_t now, int64_t max_age_seconds, size_t limit);

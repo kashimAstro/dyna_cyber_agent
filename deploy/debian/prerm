@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stops the service before the files are removed (not on upgrade: the new version is restarted by the administrator).
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
+  if [ -d /run/systemd/system ]; then
+    systemctl stop dyna_cyber_agent >/dev/null 2>&1 || true
+  elif [ -x /etc/init.d/dyna_cyber_agent ]; then
+    /etc/init.d/dyna_cyber_agent stop >/dev/null 2>&1 || true
+  fi
+fi
+exit 0

@@ -1,9 +1,11 @@
 #include "collectors/log_analyzer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 
 #include "collectors/log_templates.h"
+#include "collectors/service_analyzer.h"
 #include "core/util.h"
 
 namespace agent {
@@ -26,6 +28,20 @@ std::string firstWord(const std::string& cmd) {
 bool isShell(const std::string& cmd) {
   const std::string b = util::baseName(firstWord(cmd));
   return b == "sh" || b == "bash" || b == "dash" || b == "zsh" || b == "ksh" || b == "csh" || b == "tcsh" || b == "fish" || b == "su";
+}
+
+// A POST to a page that takes credentials. The access log has no request body, so the URL is all there is to go on.
+std::string loginPath(const WebLine& w) {
+  if (w.method != "POST") return {};
+  std::string p;
+  for (char c : w.uri.substr(0, w.uri.find('?'))) p += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  static const char* kLogin[] = {"wp-login.php", "xmlrpc.php", "/login", "/signin", "/sign-in", "/sign_in", "/j_security_check", "/administrator/index.php", "/api/auth", "/api/token",
+                                 "/oauth/token", "/owa/auth", "/remote/logincheck", "/user/login", "/users/sign_in", "/admin/login", "/auth/login", "/account/login", "/session"};
+  for (const char* k : kLogin) {
+    if (p.find(k) != std::string::npos) return p.size() > 80 ? p.substr(0, 80) : p;
+  }
+  if (w.uri.find("mode=login") != std::string::npos) return p.size() > 80 ? p.substr(0, 80) : p;  // phpBB
+  return {};
 }
 
 std::string clip(const std::string& s, size_t n) { return s.size() > n ? util::toValidUtf8(s.substr(0, n)) + "..." : util::toValidUtf8(s); }
@@ -54,6 +70,21 @@ void LogAnalyzer::prune(int64_t now) {
     auto& q = it->second;
     while (!q.empty() && q.front() < now - o_.window_seconds) q.pop_front();
     it = q.empty() ? web_errors_.erase(it) : std::next(it);
+  }
+  for (auto it = web_login_.begin(); it != web_login_.end();) {
+    auto& q = it->second.ts;
+    while (!q.empty() && q.front() < now - o_.window_seconds) q.pop_front();
+    it = q.empty() ? web_login_.erase(it) : std::next(it);
+  }
+  for (auto it = login_paths_.begin(); it != login_paths_.end();) {
+    auto& q = it->second;
+    while (!q.empty() && q.front().first < now - o_.window_seconds) q.pop_front();
+    it = q.empty() ? login_paths_.erase(it) : std::next(it);
+  }
+  for (auto it = web_auth_.begin(); it != web_auth_.end();) {
+    auto& q = it->second;
+    while (!q.empty() && q.front().ts < now - o_.window_seconds) q.pop_front();
+    it = q.empty() ? web_auth_.erase(it) : std::next(it);
   }
 }
 
@@ -207,19 +238,85 @@ void LogAnalyzer::feedKernel(const std::string& file, const std::vector<std::str
   }
 }
 
+void LogAnalyzer::noteWebSample(SourceAgg& a, const WebLine& w, const std::vector<std::string>& cats) {
+  auto clean = [](std::string s, size_t n) {
+    for (auto& c : s) if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = '?';
+    return clip(s, n);
+  };
+  const size_t q = w.uri.find('?');
+  const std::string path = clean(w.uri.substr(0, q), 120) + (q == std::string::npos ? "" : "?...");
+  for (auto& s : a.web) {
+    if (s.status == w.status && s.method == w.method && s.path == path) {
+      ++s.count;
+      return;
+    }
+  }
+  if (a.web.size() >= kMaxWebSamples) return;
+  WebSample s;
+  s.status = w.status;
+  s.method = clean(w.method, 12);
+  s.path = path;
+  s.ua = clean(w.ua, 100);
+  for (const auto& c : cats) s.categories += (s.categories.empty() ? "" : ",") + c;
+  s.count = 1;
+  a.web.push_back(std::move(s));
+}
+
+void LogAnalyzer::noteWebLogin(const WebLine& w, int64_t now) {
+  const std::string path = loginPath(w);
+  if (path.empty()) return;
+  const std::string key = w.ip + "|" + path;
+  if (web_login_.size() < 5000 || web_login_.count(key)) {
+    auto& a = web_login_[key];
+    if (a.ts.size() < 5000) a.ts.push_back(now);
+    ++a.statuses[w.status];
+    if (w.status >= 300 && w.status < 400) ++a.redirects;  // a login that redirects usually succeeded (WordPress answers 200 to a failure and 302 to a success)
+    a.path = path;
+    new_web_login_.insert(key);
+  }
+  if (login_paths_.size() < 500 || login_paths_.count(path)) {
+    auto& q = login_paths_[path];
+    if (q.size() < 5000) q.emplace_back(now, w.ip);
+    new_login_paths_.insert(path);
+  }
+  if (svc_) {
+    const bool redirect = w.status >= 300 && w.status < 400;
+    svc_->noteSource(w.ip, "weblogin", redirect ? 0 : 1, redirect ? 1 : 0, 0);
+  }
+}
+
+void LogAnalyzer::feedWebError(const std::string&, const std::vector<std::string>& lines, int64_t now) {
+  for (const auto& line : lines) {
+    const auto f = parseWebErrorLine(line);
+    if (!f) continue;
+    if (web_auth_.size() >= 5000 && !web_auth_.count(f->ip)) continue;
+    auto& q = web_auth_[f->ip];
+    if (q.size() < 2000) q.push_back({now, f->user, f->reason, f->uri});
+    new_web_auth_.insert(f->ip);
+    if (svc_) svc_->noteSource(f->ip, "weblogin", 1, 0, 0, f->user);  // the per-address view (Services tab, address card) names the account tried
+  }
+  prune(now);
+}
+
 void LogAnalyzer::feedWeb(const std::string& file, const std::vector<std::string>& lines, int64_t now) {
   for (const auto& line : lines) {
     const auto w = parseWebLine(line);
     if (!w) continue;
     if (w->status >= 400 && w->status < 500) {
       ++source(w->ip).web_4xx;
+      if (w->status == 401 && w->user != "-" && !w->user.empty()) {  // Apache logs the account that was tried (%u); nginx leaves it empty
+        auto& us = source(w->ip).users;
+        if (us.size() < 12) us.insert(clip(w->user, 64));
+      }
       web_errors_[w->ip].push_back(now);
       new_web_error_ips_.insert(w->ip);
       auto& paths = web_paths_[w->ip];
       if (paths.size() < 200) paths.insert(w->uri.substr(0, w->uri.find('?')));
     }
+    noteWebLogin(*w, now);
     const auto cats = classifyWebRequest(*w);
     if (!cats.empty()) ++source(w->ip).web_hits;
+    if (!cats.empty() || (w->status >= 400 && w->status < 500)) noteWebSample(source(w->ip), *w, cats);
     for (const auto& cat : cats) {
       auto& a = web_[w->ip + "|" + cat];
       if (a.count == 0) {
@@ -308,8 +405,66 @@ std::vector<Observation> LogAnalyzer::drain(int64_t now, std::vector<std::string
     out.push_back(std::move(o));
   }
 
+  // POSTs to login pages: one address hammering one login, or many addresses sharing the load (a botnet)
+  for (const auto& key : new_web_login_) {
+    const auto it = web_login_.find(key);
+    if (it == web_login_.end() || it->second.ts.size() < static_cast<size_t>(o_.web_login_threshold)) continue;
+    const auto& a = it->second;
+    const std::string ip = key.substr(0, key.find('|'));
+    Observation o;
+    o.type = "log.web.bruteforce";
+    o.key = "webbf|" + key + "|" + day;
+    if (!isPrivateIp(ip)) o.tags.push_back("external_ip");
+    if (a.redirects > 0) o.tags.push_back("possible_success");
+    nlohmann::json st = nlohmann::json::object();
+    for (const auto& [code, n] : a.statuses) st[std::to_string(code)] = n;
+    o.data = {{"src_ip", ip}, {"path", a.path}, {"attempts", a.ts.size()}, {"redirects", a.redirects}, {"statuses", st}, {"scope", "single"}, {"window_s", o_.window_seconds}, {"day", day}};
+    out.push_back(std::move(o));
+  }
+  for (const auto& ip : new_web_auth_) {
+    const auto it = web_auth_.find(ip);
+    if (it == web_auth_.end() || it->second.size() < static_cast<size_t>(o_.web_auth_threshold)) continue;
+    std::map<std::string, int64_t> users;
+    int64_t mismatch = 0, unknown = 0;
+    for (const auto& f : it->second) {
+      if (users.size() < 12 || users.count(f.user)) ++users[f.user];
+      mismatch += f.reason == "password_mismatch";
+      unknown += f.reason == "unknown_user";
+    }
+    Observation o;
+    o.type = "log.web.authfail";
+    o.key = "webauth|" + ip + "|" + day;
+    if (!isPrivateIp(ip)) o.tags.push_back("external_ip");
+    nlohmann::json uj = nlohmann::json::array();
+    for (const auto& [name, n] : users) uj.push_back({{"user", name}, {"attempts", n}});
+    o.data = {{"src_ip", ip}, {"attempts", it->second.size()}, {"wrong_password", mismatch}, {"unknown_user", unknown}, {"distinct_users", users.size()},
+              {"users", uj}, {"path", it->second.back().uri}, {"window_s", o_.window_seconds}, {"day", day}};
+    out.push_back(std::move(o));
+  }
+  for (const auto& path : new_login_paths_) {
+    const auto it = login_paths_.find(path);
+    if (it == login_paths_.end()) continue;
+    std::map<std::string, int64_t> per_ip;
+    for (const auto& [ts, ip] : it->second) ++per_ip[ip];
+    if (per_ip.size() < 10 || it->second.size() < static_cast<size_t>(o_.web_login_threshold)) continue;
+    std::vector<std::pair<std::string, int64_t>> top(per_ip.begin(), per_ip.end());
+    std::sort(top.begin(), top.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+    nlohmann::json tj = nlohmann::json::array();
+    for (size_t i = 0; i < top.size() && i < 5; ++i) tj.push_back({{"ip", top[i].first}, {"attempts", top[i].second}});
+    Observation o;
+    o.type = "log.web.bruteforce";
+    o.key = "webbf|*|" + path + "|" + day;
+    o.tags.push_back("distributed");
+    o.tags.push_back("external_ip");
+    o.data = {{"src_ip", ""}, {"path", path}, {"attempts", it->second.size()}, {"redirects", 0}, {"addresses", per_ip.size()}, {"top", tj}, {"scope", "distributed"}, {"window_s", o_.window_seconds}, {"day", day}};
+    out.push_back(std::move(o));
+  }
+
   new_failure_ips_.clear();
   new_web_error_ips_.clear();
+  new_web_login_.clear();
+  new_web_auth_.clear();
+  new_login_paths_.clear();
   success_after_.clear();
   auth_scans_.clear();
   auth_scan_detail_.clear();
@@ -377,8 +532,10 @@ std::vector<Observation> LogAnalyzer::drain(int64_t now, std::vector<std::string
     o.key = "source|" + ip;
     nlohmann::json users = nlohmann::json::array();
     for (const auto& u : a->users) users.push_back(u);
+    nlohmann::json web = nlohmann::json::array();
+    for (const auto& s : a->web) web.push_back({{"status", s.status}, {"method", s.method}, {"path", s.path}, {"ua", s.ua}, {"categories", s.categories}, {"count", s.count}});
     o.data = {{"src_ip", ip}, {"ssh_fail", a->ssh_fail}, {"ssh_ok", a->ssh_ok}, {"scans", a->scans}, {"web_hits", a->web_hits},
-              {"web_4xx", a->web_4xx}, {"users", users}, {"day", day}};
+              {"web_4xx", a->web_4xx}, {"users", users}, {"web", web}, {"day", day}};
     out.push_back(std::move(o));
   }
   sources_.clear();

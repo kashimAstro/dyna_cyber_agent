@@ -17,14 +17,14 @@ plain text. No cloud: your data stays on your machines.
 
 | Area | In short |
 |---|---|
-| **Collection** | processes (SHA-256 hashes, parents, deleted binaries), network (ports, sockets, pipes), users and SSH keys, logs (auth, web, kernel, journald), persistence (cron, systemd, preload, modules), system and `/dev`, files in `/tmp` and SUID files, package integrity, software inventory |
-| **Detection** | a baseline learned over N days (what is new?) + 151 extensible YAML rules with MITRE ATT&CK and CWE references; brute force, successful login after failures, scans, shells from web servers, anomalous SUID files, persistence |
-| **Vulnerabilities** | matching against OSV (distro-aware), NVD, CISA KEV and CWE downloaded locally; tells new or exploited vulnerabilities apart from old ones; ranks them by **EPSS** and by *reach* (does it listen on the network?) |
+| **Collection** | processes (SHA-256 hashes, parents, deleted binaries), network (ports, sockets, pipes), users and SSH keys, logs (auth, web, kernel, journald), persistence (cron, systemd, preload, modules), system and `/dev`, files in `/tmp` and SUID files, package integrity, software inventory, **Docker containers** (privileged, host namespaces, socket mounted; read from state files, never the socket) and **weak configuration** (sensitive file permissions, TLS certificate expiry) |
+| **Detection** | a baseline learned over N days (what is new?) + 214 extensible YAML rules with MITRE ATT&CK and CWE references; brute force, successful login after failures, scans, shells from web servers, anomalous SUID files, persistence; **mail** (IMAP/POP3/SMTP brute force, open relay, SPF/DMARC failures, spoofed or look-alike senders from the message headers), **databases** (MySQL/MariaDB, PostgreSQL, Redis, MongoDB: brute force, SQL-injection statements), **DNS** (spoofed replies, rebinding, tunnelling, tampered `hosts`/resolvers) and **web-application logins** (brute force, XSS, SSRF, NoSQL injection), all read incrementally from the existing logs with hard caps, no probing and no network traffic (USAGE §16.16) |
+| **Vulnerabilities** | matching against OSV (distro-aware), NVD, CISA KEV and CWE downloaded locally; tells new or exploited vulnerabilities apart from old ones; ranks them by **EPSS** and by *reach* (does it listen on the network?); matches exploited CVEs to installed software by product name when no advisory can say; one expandable row per package, tells you how many were left out ("N listed of M found") with filters by severity, package and state in the console; warns about its own **blind spots** (stale feed, OS not covered) so an empty list is never mistaken for a clean machine; **correlates** an exposed, exploited web component with attacks on the web server of the same machine (CORR-001..003) |
 | **Beyond rules** | findings chained into **incidents** with a timeline; "explained by a package update"; **peer groups** (what exists on one of five identical machines); **cross-view** anti-rootkit checks (processes, modules, ports, eBPF); never-seen log message shapes; beaconing, new countries and traffic spikes; impossible travel; public **threat lists** matched locally |
 | **AI analysis** | assesses every finding, links related findings (attack chains), writes **one single report per mail** without repeating earlier mails; defences against prompt injection |
 | **Mail** | immediate alerts and a periodic digest, modern HTML (light/dark) + complete plain text, SMTP with retries |
-| **Web console** | responsive page: overview, incidents, findings (**accept as normal**, with a reason and an optional expiry), CVEs, a **dark map of access attempts**, **ask the agent** in plain Italian or English ("what changed on web01 since Tuesday?"), targeted AI analyses, report preview, **settings** (exclusion filters for packages, ports, users…; mail/AI pauses; total reset with double confirmation) |
-| **Targets** | the local machine, or remote machines over **SSH** with a small read-only gate (nothing compiled to install on the target) |
+| **Web console** | responsive page: overview, incidents, findings (**accept as normal**, with a reason and an optional expiry), CVEs, a **dark map of access attempts** (with what each address asked for on the web server and who owns its network, not just a counter), **address card** and **relations graph** (who attacks what, an incident **timeline**), one **AI assistant** page (free questions in plain Italian or English and targeted analyses), report preview (also for operators, limited to their machines), **logins with roles and per-machine scope** (users created at `/admin`), **settings** (exclusion filters for packages, ports, users…; mail/AI pauses; total reset with double confirmation) |
+| **Targets** | the local machine, or remote machines over **SSH** with a small read-only gate (nothing compiled to install on the target); `deploy/onboard-target.sh` sets a machine up in one command |
 
 ## Quick start
 
@@ -58,10 +58,10 @@ dyna_cyber_agent --config <file> [mode]
   --accept <id> [--note T] [--days N] | --reopen <id>    accept a finding as normal / take it back
   --baseline-status | --baseline-lock
   --vuln-sync | --vuln-status | --vuln-search <q> | --vuln-check        CVE database
-  --llm-ping | --analyze | --llm-prompt                                 language model
+  --llm-ping | --analyze | --llm-prompt | --llm-synth-test                              language model
   --report-preview alert|digest|test [--out dir] | --send-test-mail | --notifications
   --ssh-test <target> | --print-gate                                    SSH targets
-  --geo-update | --geo-import <file> | --geo-status                     locations for the map
+  --geo-update | --geo-import <file> | --asn-import <file> | --geo-status   locations and network owners for the map
   --incidents | --intel-update | --intel-status                          incidents, threat lists
   --web               web console only (browse, no collection)
 ```

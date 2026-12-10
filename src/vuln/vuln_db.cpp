@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS osv_vuln (
   fixed TEXT NOT NULL DEFAULT '{}',
   fetched INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS kev_product (cve_id TEXT PRIMARY KEY, vendor TEXT NOT NULL DEFAULT '', product TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS epss (cve TEXT PRIMARY KEY, score REAL NOT NULL, percentile REAL NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 )";
@@ -191,7 +192,17 @@ Result<bool> VulnDb::applyKev(const std::vector<KevEntry>& entries) {
           "kev_ransomware=excluded.kev_ransomware, "
           "summary=CASE WHEN cve.summary='' THEN excluded.summary ELSE cve.summary END, "
           "cwes=CASE WHEN cve.cwes='[]' THEN excluded.cwes ELSE cve.cwes END");
+  Stmt prod(db_, "INSERT INTO kev_product(cve_id,vendor,product) VALUES(?,?,?) ON CONFLICT(cve_id) DO UPDATE SET vendor=excluded.vendor, product=excluded.product");
   for (const auto& k : entries) {
+    sqlite3_reset(prod.s);
+    prod.text(1, k.cve);
+    prod.text(2, k.vendor);
+    prod.text(3, k.product);
+    if (sqlite3_step(prod.s) != SQLITE_DONE) {
+      const std::string m = sqlite3_errmsg(db_);
+      exec("ROLLBACK");
+      return err("apply kev product: " + m);
+    }
     sqlite3_reset(up.s);
     up.text(1, k.cve);
     up.text(2, k.name.empty() ? k.description : k.name + ": " + k.description);
@@ -271,6 +282,35 @@ Result<std::vector<CpeRow>> VulnDb::cpeByProduct(const std::string& product) {
     r.end_excl = col(q.s, 7);
     out.push_back(std::move(r));
   }
+  return out;
+}
+
+Result<std::vector<CpeRow>> VulnDb::cpeByCve(const std::string& cve) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt q(db_, "SELECT cve_id,vendor,product,version,v_start_incl,v_start_excl,v_end_incl,v_end_excl FROM cpe_match WHERE cve_id=?");
+  q.text(1, cve);
+  std::vector<CpeRow> out;
+  while (sqlite3_step(q.s) == SQLITE_ROW) {
+    CpeRow r;
+    r.cve_id = col(q.s, 0);
+    r.vendor = col(q.s, 1);
+    r.product = col(q.s, 2);
+    r.version = col(q.s, 3);
+    r.start_incl = col(q.s, 4);
+    r.start_excl = col(q.s, 5);
+    r.end_incl = col(q.s, 6);
+    r.end_excl = col(q.s, 7);
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
+Result<std::vector<KevProduct>> VulnDb::recentKevProducts(int64_t added_since) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt q(db_, "SELECT c.id,k.vendor,k.product,c.kev_added FROM cve c JOIN kev_product k ON k.cve_id=c.id WHERE c.kev=1 AND c.kev_added>=? ORDER BY c.kev_added DESC");
+  sqlite3_bind_int64(q.s, 1, added_since);
+  std::vector<KevProduct> out;
+  while (sqlite3_step(q.s) == SQLITE_ROW) out.push_back({col(q.s, 0), col(q.s, 1), col(q.s, 2), sqlite3_column_int64(q.s, 3)});
   return out;
 }
 

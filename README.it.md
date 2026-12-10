@@ -17,13 +17,13 @@ Niente cloud: i dati restano sulle tue macchine.
 | Area | In breve |
 |---|---|
 | **Raccolta** | processi (hash SHA-256, genitori, binari cancellati), rete (porte, socket, pipe), utenti e chiavi SSH, log (auth, web, kernel, journald), persistenza (cron, systemd, preload, moduli), sistema e `/dev`, file in `/tmp` e SUID, integrità dei pacchetti, inventario software |
-| **Rilevamento** | baseline appresa in N giorni (cosa è nuovo?) + ~151 regole YAML estendibili con riferimenti MITRE ATT&CK e CWE; brute force, accesso riuscito dopo fallimenti, scansioni, shell da web server, SUID anomali, persistenza |
-| **Vulnerabilità** | confronto con OSV (distro-aware), NVD, CISA KEV e CWE scaricati in locale; distingue le vulnerabilità nuove o sfruttate da quelle vecchie; le ordina per **EPSS** e per *raggiungibilità* (è in ascolto sulla rete?) |
+| **Rilevamento** | baseline appresa in N giorni (cosa è nuovo?) + 214 regole YAML estendibili con riferimenti MITRE ATT&CK e CWE; **posta** (forza bruta IMAP/POP3/SMTP, open relay, fallimenti SPF/DMARC, mittenti falsificati o simili dagli header dei messaggi), **database** (MySQL/MariaDB, PostgreSQL, Redis, MongoDB: forza bruta, istruzioni di SQL injection), **DNS** (risposte falsificate, rebinding, tunnel, `hosts`/resolver manomessi) e **login alle applicazioni web** (forza bruta, XSS, SSRF, NoSQL injection), tutto letto in modo incrementale dai log esistenti con tetti rigidi, senza sonde e senza traffico di rete (USAGE §16.16); brute force, accesso riuscito dopo fallimenti, scansioni, shell da web server, SUID anomali, persistenza, container Docker rischiosi, permessi deboli e certificati TLS in scadenza |
+| **Vulnerabilità** | confronto con OSV (distro-aware), NVD, CISA KEV e CWE scaricati in locale; distingue le vulnerabilità nuove o sfruttate da quelle vecchie; le ordina per **EPSS** e per *raggiungibilità* (è in ascolto sulla rete?); abbina i CVE sfruttati al software installato per nome del prodotto quando nessun avviso può dirlo; una riga espandibile per pacchetto, dice quante ne ha lasciate fuori ("N elencate su M") con filtri per gravità, pacchetto e stato nella console; segnala i propri **punti ciechi** (feed non aggiornato, OS non coperto) così una lista vuota non è mai scambiata per una macchina pulita; **correla** un componente web esposto e sfruttato con gli attacchi al web server della stessa macchina (CORR-001..003) |
 | **Oltre le regole** | finding collegati in **incidenti** con cronologia; "spiegato da un aggiornamento"; **gruppi di pari** (cosa esiste su una di cinque macchine identiche); controlli anti-rootkit a **viste incrociate** (processi, moduli, porte, eBPF); forme di messaggi di log mai viste; beaconing, paesi nuovi e picchi di traffico; viaggio impossibile; **liste di minacce** pubbliche confrontate in locale |
 | **Analisi AI** | valuta ogni finding, collega finding correlati (catene d'attacco), scrive **un solo resoconto per mail** senza ripetere le mail precedenti; difese contro la prompt injection |
 | **Mail** | avvisi immediati e digest periodico, HTML moderno (chiaro/scuro) + testo completo, SMTP con retry |
-| **Console web** | pagina responsive: panoramica, incidenti, finding (**accetta come normale**, con motivo e scadenza facoltativa), CVE, **mappa dark dei tentativi di accesso**, **chiedi all'agente** in italiano o inglese ("cosa è cambiato su web01 da martedì?"), analisi AI mirate, anteprima report, **impostazioni** (filtri di esclusione per pacchetti, porte, utenti...; pause di mail e AI; reset totale con doppia conferma) |
-| **Bersagli** | macchina locale oppure remota via **SSH** con un piccolo gate di sola lettura (nulla da installare di compilato sul bersaglio) |
+| **Console web** | pagina responsive: panoramica, incidenti, finding (**accetta come normale**, con motivo e scadenza facoltativa), CVE, **mappa dark dei tentativi di accesso** (con cosa ha chiesto ogni indirizzo al web server e a chi appartiene la sua rete, non solo un contatore), **scheda indirizzo** e **grafo delle relazioni** (chi attacca cosa, **linea del tempo** di un incidente), una sola pagina **Assistente AI** (domande libere in italiano o inglese e analisi mirate), anteprima report (anche per gli operatori, limitata alle loro macchine), **accessi con ruoli e ambito per macchina** (utenti creati su `/admin`), **impostazioni** (filtri di esclusione per pacchetti, porte, utenti...; pause di mail e AI; reset totale con doppia conferma) |
+| **Bersagli** | macchina locale oppure remota via **SSH** con un piccolo gate di sola lettura (nulla da installare di compilato sul bersaglio); `deploy/onboard-target.sh` prepara una macchina con un solo comando |
 
 ## Avvio rapido
 
@@ -57,10 +57,10 @@ dyna_cyber_agent --config <file> [modalità]
   --accept <id> [--note T] [--days N] | --reopen <id>    accetta un finding come normale / riprendilo
   --baseline-status | --baseline-lock
   --vuln-sync | --vuln-status | --vuln-search <q> | --vuln-check        database CVE
-  --llm-ping | --analyze | --llm-prompt                                 modello linguistico
+  --llm-ping | --analyze | --llm-prompt | --llm-synth-test                              modello linguistico
   --report-preview alert|digest|test [--out dir] | --send-test-mail | --notifications
   --ssh-test <target> | --print-gate                                    bersagli SSH
-  --geo-update | --geo-import <file> | --geo-status                     posizioni per la mappa
+  --geo-update | --geo-import <file> | --asn-import <file> | --geo-status   posizioni e proprietari di rete per la mappa
   --incidents | --intel-update | --intel-status                          incidenti, liste di minacce
   --web               solo console web (consultazione, senza raccolta)
 ```

@@ -1,0 +1,54 @@
+# Correlation rules (collector `correlation`): two facts the other collectors record separately, read together.
+# A web component that is reachable from the network and has an actively exploited (or very likely to be exploited)
+# vulnerability is a finding by itself (VULN-001, VULN-007); attacks on the web server are findings by themselves
+# (LOG-0xx). When both are true of the same machine at the same time, the odds of a compromise are of a different order.
+
+- id: CORR-001
+  title: Web attacks against a vulnerable, exploited web component
+  severity: high
+  mitre: [T1190]
+  description: >
+    The machine runs a web component that listens on the network and is affected by a vulnerability known to be
+    exploited in the wild (CISA KEV), and in the last 24 hours its web server received attempts to exploit something
+    (injection, traversal, remote code execution, web shells). The two are probably related: someone is trying what the
+    component is vulnerable to. The evidence lists the package, the CVEs, the attack classes and the sources.
+  remediation: >
+    Patch the component first (fixed versions are in the VULN findings of this machine), or block the sources and
+    restrict the port until you can. Check the web server logs for the listed sources, and the machine for signs of a
+    compromise (new files in the web root, new processes owned by the web user).
+  match:
+    type: corr.web_exposure
+    tags_any: [kev]
+    where:
+      - {field: answered_with_success, op: equals, value: false}
+
+- id: CORR-002
+  title: Web attacks answered with success against a vulnerable, exploited web component
+  severity: critical
+  mitre: [T1190]
+  description: >
+    As CORR-001, and at least one of the attack requests received a success response (2xx/3xx). A success status does
+    not prove the attack worked (many applications answer 200 to everything), but on a component with an exploited
+    vulnerability it must be treated as a possible compromise until checked.
+  remediation: >
+    Treat the machine as possibly compromised: look in the web root for files changed recently, check the processes and
+    outbound connections of the web user, and the requests of the listed sources in the access log; then patch.
+  match:
+    type: corr.web_exposure
+    tags_any: [kev]
+    where:
+      - {field: answered_with_success, op: equals, value: true}
+
+- id: CORR-003
+  title: Web attacks against a web component likely to be exploited
+  severity: medium
+  mitre: [T1190]
+  description: >
+    The machine runs a web component that listens on the network and has a vulnerability with a high exploitation
+    probability (EPSS), and its web server received attempts to exploit something in the last 24 hours.
+  remediation: Update the component (see the VULN findings of this machine); until then restrict who can reach the port.
+  match:
+    type: corr.web_exposure
+    tags_any: [epss_high]
+    where:
+      - {field: kev, op: equals, value: false}

@@ -104,6 +104,11 @@ std::vector<Identity> identitiesOf(const Observation& o) {
     ids.push_back({"auth.login", str(d, "user") + "|" + str(d, "src_ip")});  // a user logging in from a new place
     if (!str(d, "cc").empty()) ids.push_back({"auth.country", str(d, "user") + "|" + str(d, "cc")});
     if (d.contains("hour_bucket") && d["hour_bucket"].is_number()) ids.push_back({"auth.hour", str(d, "user") + "|" + std::to_string(d["hour_bucket"].get<int>())});
+  } else if (o.type == "log.mail.login") {
+    // same drift mechanism as SSH logins, in its own namespace: a mailbox read from a country it never was
+    if (!str(d, "cc").empty()) ids.push_back({"auth.country", "mail:" + str(d, "user") + "|" + str(d, "cc")});
+  } else if (o.type == "dns.resolver") {
+    ids.push_back({"net.dns", "ns|" + str(d, "nameserver")});
   } else if (o.type == "log.auth.sudo") {
     const std::string cmd = str(d, "command");
     ids.push_back({"auth.sudo", str(d, "user") + "|" + cmd.substr(0, cmd.find(' '))});
@@ -117,6 +122,8 @@ std::vector<Identity> identitiesOf(const Observation& o) {
     ids.push_back({"systemd.enabled", o.key});
   } else if (o.type == "startup.file") {
     ids.push_back({"startup.file", str(d, "path") + "|" + str(d, "sha256")});
+  } else if (o.type == "container.state") {
+    ids.push_back({"container.instance", str(d, "name") + "|" + str(d, "image")});
   } else if (o.type == "kernel.module") {
     ids.push_back({"kernel.module", str(d, "name")});
   } else if (o.type == "kernel.taint") {
@@ -159,19 +166,21 @@ const std::vector<std::string>& knownFacets() {
                                              "auth.login",  "auth.sudo",      "cron.entry",      "cron.script", "systemd.unit",
                                              "systemd.enabled", "startup.file", "kernel.module",  "kernel.taint", "sysctl.value",
                                              "mount.entry", "net.dns",        "net.hosts",       "sshd.option", "dev.node",
-                                             "file.suid",   "file.localexec", "bpf.program", "bpf.pinned", "log.template", "net.beacon", "net.country", "auth.country", "auth.hour"};
+                                             "container.instance", "file.suid",   "file.localexec", "bpf.program", "bpf.pinned", "log.template", "net.beacon", "net.country", "auth.country", "auth.hour"};
   return f;
 }
 const std::vector<std::string>& knownObservationTypes() {
   static const std::vector<std::string> t = {"process", "socket.inet", "socket.unix", "socket.packet",
                                              "user",    "group",       "authorized_key", "sudoers_line",
                                              "log.auth.login", "log.auth.bruteforce", "log.auth.sudo", "log.auth.sudo_failure", "log.auth.su",
-                                             "log.auth.account", "log.auth.scan", "log.template", "log.web.attack", "log.web.scan", "log.kernel", "log.source",
+                                             "log.auth.account", "log.auth.scan", "log.template", "log.web.attack", "log.web.scan", "log.web.bruteforce", "log.web.authfail", "log.kernel", "log.source",
+                                             "log.mail.bruteforce", "log.mail.login", "log.mail.abuse", "log.mail.authcheck", "log.db.bruteforce", "log.db.probe", "log.db.injection", "log.dns.anomaly", "log.svc_source", "log.ti_contact",
+                                             "mail.header", "mail.summary", "dns.resolver", "dns.override", "dns.nss",
                                              "cron.entry", "cron.script", "systemd.unit", "systemd.enabled", "startup.file", "preload.entry",
                                              "kernel.module", "kernel.taint", "sysctl.value", "mount.entry", "net.dns", "net.hosts_entry",
                                              "sshd.option", "net.iface", "dev.node", "file.entry", "pkg.verify",
                                              "os.release", "os.kernel", "os.reboot_required", "pkg.installed", "pkg.change", "peer.deviation", "crossview.hidden_pid", "crossview.hidden_module", "crossview.hidden_port", "net.beacon", "net.traffic_spike",
-                                             "bpf.program", "bpf.pinned", "vuln.match", "vuln.summary"};
+                                             "bpf.program", "bpf.pinned", "vuln.match", "vuln.summary", "vuln.coverage", "corr.web_exposure", "container.state", "docker.socket", "file.permission", "tls.cert"};
   return t;
 }
 }  // namespace agent

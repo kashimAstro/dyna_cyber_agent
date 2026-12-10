@@ -57,6 +57,15 @@ json correlationJson(const Correlation& c) {
   return {{"title", c.title}, {"narrative", c.narrative}, {"risk", toString(c.risk)}, {"finding_ids", c.finding_ids}, {"mitre", c.mitre}};
 }
 
+// An incident is shown to a user only when EVERY machine it touches is in the user's scope: its shared addresses and
+// accounts could otherwise tell about machines the user does not see.
+bool incidentVisible(const auth::Principal& me, const Store::IncidentRow& i) {
+  if (me.admin || me.all_machines) return true;
+  if (i.targets.empty()) return false;
+  for (const auto& t : i.targets) if (!t.is_string() || !me.sees(t.get<std::string>())) return false;
+  return true;
+}
+
 json bySeverity(const std::array<size_t, 5>& a) {
   return {{"critical", a[4]}, {"high", a[3]}, {"medium", a[2]}, {"low", a[1]}, {"info", a[0]}};
 }
@@ -80,6 +89,12 @@ WebApi::~WebApi() {
 
 int64_t WebApi::now() const { return d_.clock(); }
 
+bool WebApi::findingInScope(const Principal& me, int64_t id) {
+  if (me.admin || me.all_machines) return true;
+  auto f = d_.store->getFinding(id);
+  return f && f.value() && me.sees(f.value()->target);
+}
+
 json WebApi::findingSummary(const Finding& f, const std::optional<Assessment>& a) const {
   json j = {{"id", f.id}, {"rule_id", f.rule_id}, {"title", f.title}, {"severity", toString(f.severity)},
             {"effective", toString(effectiveSeverity(f, a))}, {"target", f.target}, {"collector", f.collector},
@@ -93,57 +108,289 @@ json WebApi::findingSummary(const Finding& f, const std::optional<Assessment>& a
 }
 
 HttpReply WebApi::handle(const HttpRequest& req) {
-  if (req.path == "/" || req.path == "/index.html") {
+  if (req.path == "/" || req.path == "/index.html" || req.path == "/admin") {
     if (req.method != "GET") return error(405, "method not allowed");
-    std::string page = kConsoleHtml;  // the page is Italian; lang="en" switches its string table
+    std::string page = req.path == "/admin" ? kAdminHtml : kConsoleHtml;  // the pages are Italian; lang="en" switches their string table
     const auto at = page.find("@LANG@");
     if (at != std::string::npos) page.replace(at, 6, d_.cfg.language == "en" ? "en" : "it");
     return {200, "text/html; charset=utf-8", std::move(page)};
   }
   if (req.path.rfind("/api/", 0) != 0) return error(404, "not found");
 
-  const auto auth = req.headers.find("authorization");
-  if (auth == req.headers.end() || auth->second.rfind("Bearer ", 0) != 0 || !sameToken(auth->second.substr(7), d_.token)) {
-    return error(401, "token missing or wrong");
+  if (req.path == "/api/login") {
+    if (req.method != "POST") return error(405, "method not allowed");
+    const json body = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) return error(400, "body must be a JSON object");
+    return login(body);
   }
 
+  const auto me = authenticate(req);
+  if (!me) return error(401, "token missing or wrong, or the session expired");
+
   const std::string& p = req.path;
+  // What only the administrator (the web.token) may touch: settings, users and the mail history. Report previews are for
+  // every account that may act (they are limited to its machines).
+  const bool admin_only = p.rfind("/api/settings", 0) == 0 || p.rfind("/api/admin/", 0) == 0 || p == "/api/notifications";
+  if (admin_only && !me->admin) return error(403, "only the administrator (web.token) can do this");
+
   if (req.method == "GET") {
-    if (p == "/api/overview") return overview();
-    if (p == "/api/findings") return findings(req);
+    if (p == "/api/me") return whoAmI(*me);
+    if (p == "/api/overview") return overview(*me);
+    if (p == "/api/findings") return findings(*me, req);
     if (p.rfind("/api/findings/", 0) == 0) {
-      try { return findingDetail(std::stoll(p.substr(14))); } catch (...) { return error(400, "bad id"); }
+      try { return findingDetail(*me, std::stoll(p.substr(14))); } catch (...) { return error(400, "bad id"); }
     }
-    if (p == "/api/vulns") return vulns(req);
+    if (p == "/api/vulns") return vulns(*me, req);
     if (p == "/api/notifications") return notifications();
-    if (p == "/api/incidents") return incidents();
+    if (p == "/api/incidents") return incidents(*me);
     if (p.rfind("/api/incidents/", 0) == 0) {
-      try { return incidentDetail(std::stoll(p.substr(15))); } catch (...) { return error(400, "bad id"); }
+      try { return incidentDetail(*me, std::stoll(p.substr(15))); } catch (...) { return error(400, "bad id"); }
     }
-    if (p == "/api/sources") return sources(req);
+    if (p == "/api/sources") return sources(*me, req);
+    if (p == "/api/services") return services(*me, req);
+    if (p == "/api/address") return address(*me, req);
+    if (p == "/api/graph") return graph(*me, req);
     if (p == "/api/settings") return settings();
-    if (p.rfind("/api/jobs/", 0) == 0) return jobStatus(p.substr(10));
+    if (p == "/api/admin/users") return listUsers();
+    if (p.rfind("/api/jobs/", 0) == 0) return jobStatus(*me, p.substr(10));
     return error(404, "not found");
   }
   if (req.method == "POST") {
     const json body = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
     if (body.is_discarded() || !body.is_object()) return error(400, "body must be a JSON object");
+    if (p == "/api/logout") return logout(req);
     if (p == "/api/settings/exclusions") return addExclusion(body);
     if (p == "/api/settings/exclusions/import") return importExclusions(body);
     if (p == "/api/settings/exclusions/delete") return deleteExclusion(body);
     if (p == "/api/settings/pause") return setPause(body);
     if (p == "/api/settings/reset") return resetAll(body);
-    if (p == "/api/findings/accept") return acceptFindings(body);
-    if (p == "/api/findings/reopen") return reopenFindings(body);
-    if (p == "/api/analyze") return startAnalysis(body);
-    if (p == "/api/report") return startReport(body);
-    if (p == "/api/ask") return startAsk(body);
+    if (p == "/api/admin/users") return createUser(body);
+    if (p == "/api/admin/users/update") return updateUser(body);
+    if (p == "/api/admin/users/delete") return deleteUser(body);
+    // A read-only account may look but not act (accepting a finding changes the agent's behaviour; the model costs time).
+    const bool acts = p == "/api/findings/accept" || p == "/api/findings/reopen" || p == "/api/analyze" || p == "/api/ask" || p == "/api/report";
+    if (acts && !me->canAct()) return error(403, "this account is read-only");
+    if (p == "/api/findings/accept") return acceptFindings(*me, body);
+    if (p == "/api/findings/reopen") return reopenFindings(*me, body);
+    if (p == "/api/analyze") return startAnalysis(*me, body);
+    if (p == "/api/report") return startReport(*me, body);
+    if (p == "/api/ask") return startAsk(*me, body);
     return error(404, "not found");
   }
   return error(405, "method not allowed");
 }
 
-HttpReply WebApi::overview() {
+// ---- logins, sessions and the administrator's user list ---------------------------------------------------------
+
+namespace {
+constexpr int kLoginFailuresBeforeLock = 5;
+constexpr size_t kMaxSessions = 1000;
+
+json principalJson(const auth::Principal& me) {
+  return {{"admin", me.admin}, {"name", me.name}, {"role", me.role}, {"all_machines", me.all_machines},
+          {"machines", std::vector<std::string>(me.machines.begin(), me.machines.end())}};
+}
+
+json userJson(const Store::WebUser& u) {
+  return {{"name", u.name}, {"role", u.role}, {"all_machines", u.all_machines}, {"machines", u.machines}, {"disabled", u.disabled},
+          {"created_at", u.created_at}, {"last_login", u.last_login}};
+}
+}  // namespace
+
+std::optional<auth::Principal> WebApi::authenticate(const HttpRequest& req) {
+  const auto h = req.headers.find("authorization");
+  if (h == req.headers.end() || h->second.rfind("Bearer ", 0) != 0) return std::nullopt;
+  const std::string tok = h->second.substr(7);
+  if (sameToken(tok, d_.token)) {
+    auth::Principal p;
+    p.admin = true;
+    return p;
+  }
+  std::string user;
+  {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    const auto it = sessions_.find(tok);
+    if (it == sessions_.end()) return std::nullopt;
+    if (it->second.expires <= now()) { sessions_.erase(it); return std::nullopt; }
+    user = it->second.user;
+  }
+  // The account is read again at every request: a disabled or deleted user, or a changed scope, takes effect at once.
+  auto u = d_.store->getWebUser(user);
+  if (!u || !u.value() || u.value()->disabled) {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    sessions_.erase(tok);
+    return std::nullopt;
+  }
+  auth::Principal p;
+  p.name = u.value()->name;
+  p.role = u.value()->role == "operator" ? "operator" : "viewer";
+  p.all_machines = u.value()->all_machines;
+  p.machines.insert(u.value()->machines.begin(), u.value()->machines.end());
+  return p;
+}
+
+HttpReply WebApi::login(const json& body) {
+  std::string name = body.value("user", std::string()), password = body.value("password", std::string());
+  for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (name.size() > 64 || password.size() > 200) return error(401, "wrong user or password");
+  const int64_t t = now();
+  {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    while (!recent_failures_.empty() && recent_failures_.front() < t - 60) recent_failures_.pop_front();
+    if (recent_failures_.size() >= 30) return error(429, "too many failed logins: wait a minute");
+    const auto it = throttle_.find(name);
+    if (it != throttle_.end() && it->second.until > t) return error(429, "too many failed logins for this user: try again in " + std::to_string(it->second.until - t) + " s");
+  }
+  auto u = d_.store->getWebUser(name);
+  // The password is always checked, even for an unknown user, so that the time does not tell which names exist.
+  static const std::string dummy = auth::hashPassword("not-a-real-password", d_.login_iterations > 0 ? d_.login_iterations : auth::kDefaultIterations);
+  const bool known = u && u.value() && !u.value()->disabled;
+  const bool ok = auth::verifyPassword(password, known ? u.value()->password_hash : dummy) && known;
+  if (!ok) {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    recent_failures_.push_back(t);
+    auto& th = throttle_[name];
+    if (++th.fails >= kLoginFailuresBeforeLock) th.until = t + std::min<int64_t>(900, 30LL << std::min(th.fails - kLoginFailuresBeforeLock, 5));
+    if (throttle_.size() > 1000) {
+      for (auto it = throttle_.begin(); it != throttle_.end();) it = (it->second.until < t && it->second.fails < kLoginFailuresBeforeLock) ? throttle_.erase(it) : std::next(it);
+    }
+    spdlog::warn("console login failed for user '{}'", name.substr(0, 32));
+    return error(401, "wrong user or password");
+  }
+  const std::string token = auth::randomHex(32);
+  const int64_t expires = t + static_cast<int64_t>(d_.session_hours) * 3600;
+  {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    throttle_.erase(name);
+    for (auto it = sessions_.begin(); it != sessions_.end();) it = it->second.expires <= t ? sessions_.erase(it) : std::next(it);
+    if (sessions_.size() >= kMaxSessions) sessions_.erase(sessions_.begin());
+    sessions_[token] = {name, expires};
+  }
+  d_.store->touchWebUserLogin(name, t);
+  spdlog::info("console login: user '{}' ({})", name, u.value()->role);
+  json o = userJson(*u.value());
+  o["token"] = token;
+  o["expires_at"] = expires;
+  return jsonReply(o);
+}
+
+HttpReply WebApi::logout(const HttpRequest& req) {
+  const auto h = req.headers.find("authorization");
+  if (h != req.headers.end() && h->second.rfind("Bearer ", 0) == 0) {
+    std::lock_guard<std::mutex> lock(auth_mu_);
+    sessions_.erase(h->second.substr(7));
+  }
+  return jsonReply({{"ok", true}});
+}
+
+HttpReply WebApi::whoAmI(const auth::Principal& me) { return jsonReply(principalJson(me)); }
+
+void WebApi::dropSessions(const std::string& user) {
+  std::lock_guard<std::mutex> lock(auth_mu_);
+  for (auto it = sessions_.begin(); it != sessions_.end();) it = it->second.user == user ? sessions_.erase(it) : std::next(it);
+}
+
+namespace {
+// Reads "machines" / "all_machines" from an admin request; returns the error text or "".
+std::string readScope(const json& b, const std::vector<TargetConfig>& targets, bool& all, std::vector<std::string>& machines) {
+  if (b.contains("all_machines")) {
+    if (!b["all_machines"].is_boolean()) return "all_machines must be true or false";
+    all = b["all_machines"].get<bool>();
+  }
+  if (b.contains("machines")) {
+    if (!b["machines"].is_array()) return "machines must be a list of names";
+    machines.clear();
+    for (const auto& m : b["machines"]) {
+      if (!m.is_string()) return "machines must be a list of names";
+      const std::string n = m.get<std::string>();
+      if (std::none_of(targets.begin(), targets.end(), [&](const TargetConfig& t) { return t.name == n; })) return "unknown machine: " + n;
+      if (std::find(machines.begin(), machines.end(), n) == machines.end()) machines.push_back(n);
+    }
+  }
+  if (!all && machines.empty()) return "choose at least one machine, or all machines";
+  return "";
+}
+}  // namespace
+
+HttpReply WebApi::listUsers() {
+  auto l = d_.store->listWebUsers();
+  if (!l) return error(500, l.error());
+  json items = json::array();
+  for (const auto& u : l.value()) items.push_back(userJson(u));
+  json targets = json::array();
+  for (const auto& t : d_.cfg.targets) targets.push_back(t.name);
+  return jsonReply({{"items", items}, {"machines", targets}, {"session_hours", d_.session_hours}});
+}
+
+HttpReply WebApi::createUser(const json& body) {
+  Store::WebUser u;
+  u.name = body.value("name", std::string());
+  if (const std::string e = auth::checkUserName(u.name); !e.empty()) return error(400, e);
+  const std::string password = body.value("password", std::string());
+  if (const std::string e = auth::checkPassword(password, u.name); !e.empty()) return error(400, e);
+  u.role = body.value("role", std::string("viewer"));
+  if (u.role != "viewer" && u.role != "operator") return error(400, "role must be viewer or operator");
+  u.all_machines = body.value("all_machines", true);
+  if (const std::string e = readScope(body, d_.cfg.targets, u.all_machines, u.machines); !e.empty()) return error(400, e);
+  if (u.all_machines) u.machines.clear();
+  u.created_at = now();
+  u.password_hash = auth::hashPassword(password, d_.login_iterations > 0 ? d_.login_iterations : auth::kDefaultIterations);
+  auto r = d_.store->createWebUser(u);
+  if (!r) return error(500, r.error());
+  if (!r.value()) return error(409, "a user with this name already exists");
+  spdlog::info("console user '{}' created from the console ({}, {})", u.name, u.role, u.all_machines ? "all machines" : std::to_string(u.machines.size()) + " machine(s)");
+  return jsonReply({{"name", u.name}}, 201);
+}
+
+HttpReply WebApi::updateUser(const json& body) {
+  const std::string name = body.value("name", std::string());
+  auto cur = d_.store->getWebUser(name);
+  if (!cur) return error(500, cur.error());
+  if (!cur.value()) return error(404, "no such user");
+  Store::WebUserPatch patch;
+  bool password_changed = false;
+  if (body.contains("role")) {
+    const std::string role = body.value("role", std::string());
+    if (role != "viewer" && role != "operator") return error(400, "role must be viewer or operator");
+    patch.role = role;
+  }
+  if (body.contains("all_machines") || body.contains("machines")) {
+    bool all = cur.value()->all_machines;
+    std::vector<std::string> machines = cur.value()->machines;
+    if (const std::string e = readScope(body, d_.cfg.targets, all, machines); !e.empty()) return error(400, e);
+    if (all) machines.clear();
+    patch.all_machines = all;
+    patch.machines = machines;
+  }
+  if (body.contains("disabled")) {
+    if (!body["disabled"].is_boolean()) return error(400, "disabled must be true or false");
+    patch.disabled = body["disabled"].get<bool>();
+  }
+  if (body.contains("password")) {
+    const std::string pw = body.value("password", std::string());
+    if (const std::string e = auth::checkPassword(pw, name); !e.empty()) return error(400, e);
+    patch.password_hash = auth::hashPassword(pw, d_.login_iterations > 0 ? d_.login_iterations : auth::kDefaultIterations);
+    password_changed = true;
+  }
+  auto r = d_.store->updateWebUser(name, patch);
+  if (!r) return error(500, r.error());
+  if (!r.value()) return error(404, "no such user");
+  if (password_changed || (patch.disabled && *patch.disabled)) dropSessions(name);  // the new password / the block applies to open sessions too
+  spdlog::info("console user '{}' updated from the console{}{}", name, password_changed ? " (new password)" : "", patch.disabled ? (*patch.disabled ? " (disabled)" : " (enabled)") : "");
+  return jsonReply({{"name", name}});
+}
+
+HttpReply WebApi::deleteUser(const json& body) {
+  const std::string name = body.value("name", std::string());
+  auto r = d_.store->deleteWebUser(name);
+  if (!r) return error(500, r.error());
+  if (!r.value()) return error(404, "no such user");
+  dropSessions(name);
+  spdlog::info("console user '{}' deleted from the console", name);
+  return jsonReply({{"deleted", name}});
+}
+
+HttpReply WebApi::overview(const Principal& me) {
   Store& st = *d_.store;
   const int64_t t = now();
   json o = {{"generated_at", t}, {"version", d_.version}, {"host", d_.report_ctx.host_label},
@@ -157,6 +404,7 @@ HttpReply WebApi::overview() {
   if (auto open = st.listFindings("open", 100000)) {
     std::vector<std::pair<Severity, Finding>> sec;
     for (auto& f : open.value()) {
+      if (!me.sees(f.target)) continue;
       auto a = st.latestAssessment(f.id);
       const std::optional<Assessment> as = a && a.value() ? a.value() : std::nullopt;
       const Severity eff = effectiveSeverity(f, as);
@@ -188,14 +436,23 @@ HttpReply WebApi::overview() {
   o["new_24h"] = new_24h;
   if (auto incs = st.listIncidents("open", 500)) {
     size_t serious = 0;
-    for (const auto& i : incs.value()) serious += i.severity >= Severity::High;
-    o["incidents"] = {{"open", incs.value().size()}, {"high_or_critical", serious}};
+    size_t visible = 0;
+    for (const auto& i : incs.value()) {
+      if (!incidentVisible(me, i)) continue;
+      ++visible;
+      serious += i.severity >= Severity::High;
+    }
+    o["incidents"] = {{"open", visible}, {"high_or_critical", serious}};
   }
-  if (auto n = st.countResolvedSince(t - 86400)) o["resolved_24h"] = n.value();
+  if (me.admin || me.all_machines) {  // the count is not kept per machine
+    if (auto n = st.countResolvedSince(t - 86400)) o["resolved_24h"] = n.value();
+  }
   o["top"] = top;
+  o["scoped"] = !(me.admin || me.all_machines);
 
   json targets = json::array();
   for (const auto& tc : d_.cfg.targets) {
+    if (!me.sees(tc.name)) continue;
     json x = {{"name", tc.name}, {"transport", tc.transport}};
     if (auto m = st.baselineMeta(tc.name, t)) {
       const int64_t ends = m.value().started_at + d_.cfg.baseline_learning.count();
@@ -210,6 +467,7 @@ HttpReply WebApi::overview() {
   json health = json::array();
   if (auto h = st.collectorHealth(t - 86400)) {
     for (const auto& r : h.value()) {
+      if (!me.sees(r.target)) continue;
       const auto it = d_.report_ctx.intervals.find(r.target + "|" + r.collector);
       const bool stale = it != d_.report_ctx.intervals.end() && (r.last_ok == 0 || t - r.last_ok > it->second * 3 + 120);
       health.push_back({{"target", r.target}, {"collector", r.collector}, {"last_ok", r.last_ok}, {"last_error_ts", r.last_error_ts},
@@ -220,7 +478,7 @@ HttpReply WebApi::overview() {
   return jsonReply(o);
 }
 
-HttpReply WebApi::findings(const HttpRequest& req) {
+HttpReply WebApi::findings(const Principal& me, const HttpRequest& req) {
   Store& st = *d_.store;
   const std::string status = qget(req.query, "status").empty() ? "open" : qget(req.query, "status");
   const auto all = st.listFindings(status == "all" ? "" : status, 100000);
@@ -233,6 +491,7 @@ HttpReply WebApi::findings(const HttpRequest& req) {
   std::vector<std::pair<Severity, json>> rows;
   size_t total = 0;
   for (const auto& f : all.value()) {
+    if (!me.sees(f.target)) continue;
     if (!collector.empty() && f.collector != collector) continue;
     if (!target.empty() && f.target != target) continue;
     if (hide_vulns && isVulnFinding(f)) continue;
@@ -258,11 +517,11 @@ HttpReply WebApi::findings(const HttpRequest& req) {
   return jsonReply({{"total", total}, {"offset", offset}, {"items", items}});
 }
 
-HttpReply WebApi::findingDetail(int64_t id) {
+HttpReply WebApi::findingDetail(const Principal& me, int64_t id) {
   Store& st = *d_.store;
   auto f = st.getFinding(id);
   if (!f) return error(500, f.error());
-  if (!f.value()) return error(404, "no such finding");
+  if (!f.value() || !me.sees(f.value()->target)) return error(404, "no such finding");
   auto a = st.latestAssessment(id);
   const std::optional<Assessment> as = a && a.value() ? a.value() : std::nullopt;
   json j = findingSummary(*f.value(), as);
@@ -276,7 +535,10 @@ HttpReply WebApi::findingDetail(int64_t id) {
   for (const auto& m : f.value()->mitre) mitre.push_back({{"id", m}, {"name", mitreName(m)}});
   j["mitre_names"] = mitre;
   if (as) j["assessment"] = assessmentJson(*as);
-  if (auto inc = st.incidentOfFinding(id); inc && inc.value()) j["incident_id"] = *inc.value();
+  if (auto inc = st.incidentOfFinding(id); inc && inc.value()) {
+    auto row = st.getIncident(*inc.value());
+    if (row && row.value() && incidentVisible(me, *row.value())) j["incident_id"] = *inc.value();
+  }
   if (f.value()->status == "accepted") {
     if (auto acc = st.acceptanceOf(id); acc && acc.value()) {
       j["acceptance"] = {{"accepted_at", acc.value()->accepted_at}, {"expires_at", acc.value()->expires_at}, {"note", acc.value()->note}};
@@ -298,7 +560,7 @@ std::vector<int64_t> idsOf(const json& body, size_t max) {
 }
 }  // namespace
 
-HttpReply WebApi::acceptFindings(const json& body) {
+HttpReply WebApi::acceptFindings(const Principal& me, const json& body) {
   const auto ids = idsOf(body, 200);
   if (ids.empty()) return error(400, "send \"ids\": [...] (up to 200)");
   std::string note = body.value("note", std::string());
@@ -308,10 +570,11 @@ HttpReply WebApi::acceptFindings(const json& body) {
   const int64_t t = now();
   json done = json::array(), failed = json::array();
   for (int64_t id : ids) {
+    if (!findingInScope(me, id)) { failed.push_back({{"id", id}, {"error", "no such finding"}}); continue; }
     auto r = d_.store->acceptFinding(id, t, note, days > 0 ? t + days * 86400LL : 0);
     if (r) {
       done.push_back(id);
-      spdlog::info("finding #{} accepted as normal from the console{}{}", id, days > 0 ? " for " + std::to_string(days) + " day(s)" : "", note.empty() ? "" : ": " + note);
+      spdlog::info("finding #{} accepted as normal from the console{}{}{}", id, me.admin ? std::string() : " by " + me.name, days > 0 ? " for " + std::to_string(days) + " day(s)" : "", note.empty() ? "" : ": " + note);
     } else {
       failed.push_back({{"id", id}, {"error", r.error()}});
     }
@@ -319,12 +582,13 @@ HttpReply WebApi::acceptFindings(const json& body) {
   return jsonReply({{"accepted", done}, {"failed", failed}, {"expires_at", days > 0 ? t + days * 86400LL : 0}});
 }
 
-HttpReply WebApi::reopenFindings(const json& body) {
+HttpReply WebApi::reopenFindings(const Principal& me, const json& body) {
   const auto ids = idsOf(body, 200);
   if (ids.empty()) return error(400, "send \"ids\": [...] (up to 200)");
   const int64_t t = now();
   json done = json::array(), failed = json::array();
   for (int64_t id : ids) {
+    if (!findingInScope(me, id)) { failed.push_back({{"id", id}, {"error", "no such finding"}}); continue; }
     auto r = d_.store->reopenFinding(id, t);
     if (r && r.value()) {
       done.push_back(id);
@@ -336,17 +600,19 @@ HttpReply WebApi::reopenFindings(const json& body) {
   return jsonReply({{"reopened", done}, {"failed", failed}});
 }
 
-HttpReply WebApi::vulns(const HttpRequest& req) {
+HttpReply WebApi::vulns(const Principal& me, const HttpRequest& req) {
   Store& st = *d_.store;
   const auto all = st.listFindings("open", 100000);
   if (!all) return error(500, all.error());
   const std::string q = lower(qget(req.query, "q")), target = qget(req.query, "target"), only = qget(req.query, "only");
-  const int limit = toInt(req.query, "limit", 500, 1, 3000);
+  const std::string band = qget(req.query, "band"), package = lower(qget(req.query, "package"));  // band: kev | critical | high | medium | low | unscored
+  const int limit = toInt(req.query, "limit", 500, 1, 5000);
   json rows = json::array();
   size_t total = 0;
   std::vector<json> list;
   for (const auto& f : all.value()) {
     if (!isVulnFinding(f)) continue;
+    if (!me.sees(f.target)) continue;
     if (!target.empty() && f.target != target) continue;
     const bool kev = hasTag(f, "kev"), recent = hasTag(f, "recent");
     if (only == "kev" && !kev) continue;
@@ -354,6 +620,12 @@ HttpReply WebApi::vulns(const HttpRequest& req) {
     if (only == "fix" && !hasTag(f, "fix_available")) continue;
     if (only == "exposed" && f.evidence.value("exposure", std::string()) != "listening") continue;
     const auto& e = f.evidence;
+    if (!band.empty()) {
+      const double cv = e.contains("cvss") && e["cvss"].is_number() ? e["cvss"].get<double>() : -1;
+      const std::string mine = cv < 0 ? "unscored" : cv >= 9.0 ? "critical" : cv >= 7.0 ? "high" : cv >= 4.0 ? "medium" : "low";  // by score only; "kev" is its own filter
+      if (band == "kev" ? !kev : band != mine) continue;
+    }
+    if (!package.empty() && lower(e.value("package", std::string())).find(package) == std::string::npos) continue;
     const std::string cve = e.value("cve", std::string()), pkg = e.value("package", std::string());
     if (!q.empty() && lower(cve + " " + pkg + " " + e.value("summary", std::string())).find(q) == std::string::npos) continue;
     ++total;
@@ -374,7 +646,19 @@ HttpReply WebApi::vulns(const HttpRequest& req) {
     return ca > cb;
   });
   for (size_t i = 0; i < list.size() && i < static_cast<size_t>(limit); ++i) rows.push_back(std::move(list[i]));
-  return jsonReply({{"total", total}, {"items", rows}});
+  // what each machine's latest matching found in all, against what is listed: the rest is below min_cvss or above max_listed
+  json coverage = json::array();
+  for (const auto& t : d_.cfg.targets) {
+    if (!me.sees(t.name) || (!target.empty() && t.name != target)) continue;
+    auto snap = st.latest(t.name, "vulns");
+    if (!snap || !snap.value()) continue;
+    for (const auto& o : snap.value()->observations) {
+      if (o.type != "vuln.summary") continue;
+      coverage.push_back({{"target", t.name}, {"matches", o.data.value("matches", 0)}, {"listed", o.data.value("listed", 0)}, {"dropped_by_cap", o.data.value("dropped_by_cap", 0)},
+                          {"min_cvss", o.data.value("min_cvss", 0.0)}, {"max_listed", d_.cfg.vuln.max_listed}, {"time", snap.value()->ts}});
+    }
+  }
+  return jsonReply({{"total", total}, {"items", rows}, {"coverage", coverage}});
 }
 
 namespace {
@@ -390,18 +674,18 @@ json incidentJson(const Store::IncidentRow& i, const std::string& lang) {
 }
 }  // namespace
 
-HttpReply WebApi::incidents() {
+HttpReply WebApi::incidents(const Principal& me) {
   auto list = d_.store->listIncidents("", 100);
   if (!list) return error(500, list.error());
   json items = json::array();
-  for (const auto& i : list.value()) items.push_back(incidentJson(i, d_.cfg.language));
+  for (const auto& i : list.value()) if (incidentVisible(me, i)) items.push_back(incidentJson(i, d_.cfg.language));
   return jsonReply({{"items", items}, {"enabled", d_.cfg.analysis.incidents}});
 }
 
-HttpReply WebApi::incidentDetail(int64_t id) {
+HttpReply WebApi::incidentDetail(const Principal& me, int64_t id) {
   auto i = d_.store->getIncident(id);
   if (!i) return error(500, i.error());
-  if (!i.value()) return error(404, "no such incident");
+  if (!i.value() || !incidentVisible(me, *i.value())) return error(404, "no such incident");
   json j = incidentJson(*i.value(), d_.cfg.language);
   json tl = json::array();
   for (int64_t fid : i.value()->finding_ids) {
@@ -426,11 +710,337 @@ HttpReply WebApi::notifications() {
   return jsonReply({{"items", items}});
 }
 
-HttpReply WebApi::sources(const HttpRequest& req) {
+HttpReply WebApi::services(const Principal& me, const HttpRequest& req) {
+  const int days = toInt(req.query, "days", 7, 1, 400);
+  const std::string target = qget(req.query, "target");
+  const int64_t since = now() - days * 86400LL;
+  // Totals are kept per machine: a user restricted to some machines gets only the sum of those.
+  std::vector<std::string> scope;
+  const bool everything = me.admin || me.all_machines;
+  if (!everything) {
+    for (const auto& tc : d_.cfg.targets) if (me.sees(tc.name) && (target.empty() || target == tc.name)) scope.push_back(tc.name);
+  } else {
+    scope.push_back(target);  // empty = all targets
+  }
+  std::map<std::pair<std::string, std::string>, Store::ServiceRow> rows;  // (service, ip)
+  std::map<std::pair<std::string, std::string>, Store::ServiceDay> timeline;  // (day, service)
+  for (const auto& t : scope) {
+    auto part = d_.store->listServices(since, t, 2000);
+    if (!part) return error(500, part.error());
+    for (auto& r : part.value()) {
+      auto [it, fresh] = rows.try_emplace({r.service, r.ip}, r);
+      if (fresh) continue;
+      auto& m = it->second;
+      m.first_ts = std::min(m.first_ts, r.first_ts);
+      m.last_ts = std::max(m.last_ts, r.last_ts);
+      m.fail += r.fail; m.ok += r.ok; m.odd += r.odd;
+      for (auto& x : r.targets) if (std::find(m.targets.begin(), m.targets.end(), x) == m.targets.end()) m.targets.push_back(x);
+      for (auto& x : r.users) if (m.users.size() < 12 && std::find(m.users.begin(), m.users.end(), x) == m.users.end()) m.users.push_back(x);
+    }
+    auto tl = d_.store->serviceTimeline(since, t);
+    if (!tl) return error(500, tl.error());
+    for (auto& d : tl.value()) {
+      auto [it, fresh] = timeline.try_emplace({d.day, d.service}, d);
+      if (fresh) continue;
+      it->second.fail += d.fail; it->second.ok += d.ok; it->second.odd += d.odd; it->second.addresses += d.addresses;
+    }
+  }
+  std::vector<Store::ServiceRow> list;
+  for (auto& kv : rows) list.push_back(std::move(kv.second));
+  std::stable_sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
+    const int64_t x = a.fail + a.odd + a.ok, y = b.fail + b.odd + b.ok;
+    return x != y ? x > y : a.last_ts > b.last_ts;
+  });
+
+  json summary = json::object();
+  json items = json::array();
+  std::map<std::string, size_t> shown;
+  for (const auto& r : list) {
+    auto& sm = summary[r.service];
+    if (sm.is_null()) sm = {{"fail", 0}, {"ok", 0}, {"odd", 0}, {"addresses", 0}, {"external", 0}};
+    sm["fail"] = sm["fail"].get<int64_t>() + r.fail;
+    sm["ok"] = sm["ok"].get<int64_t>() + r.ok;
+    sm["odd"] = sm["odd"].get<int64_t>() + r.odd;
+    sm["addresses"] = sm["addresses"].get<int64_t>() + 1;
+    const bool is_local = GeoDb::isLocalAddress(r.ip);
+    if (!is_local) sm["external"] = sm["external"].get<int64_t>() + 1;
+    if (++shown[r.service] > 100) continue;  // the busiest hundred of each service are plenty to read
+    // mail/db: a success after failures is the dangerous pattern; the rest is a matter of volume
+    const char* risk = (r.ok > 0 && r.fail >= 3 && r.service != "weblogin") ? "critical" : r.fail >= 20 ? "high" : (r.fail > 0 || r.odd > 0) ? "medium" : "low";
+    json x = {{"ip", r.ip}, {"service", r.service}, {"local", is_local}, {"fail", r.fail}, {"ok", r.ok}, {"odd", r.odd}, {"first_seen", r.first_ts}, {"last_seen", r.last_ts},
+              {"targets", r.targets}, {"users", r.users}, {"risk", risk}};
+    if (!is_local && d_.geo) {
+      if (const auto g = d_.geo->lookup(r.ip)) {
+        x["cc"] = g->cc;
+        x["city"] = g->city;
+      }
+    }
+    if (!is_local && d_.asn) {
+      if (const auto n = d_.asn->lookup(r.ip)) {
+        x["asn"] = n->asn;
+        x["org"] = n->org;
+        x["hosting"] = n->hosting;
+      }
+    }
+    items.push_back(std::move(x));
+  }
+  json tl = json::array();
+  for (const auto& [k, d] : timeline) tl.push_back({{"day", d.day}, {"service", d.service}, {"fail", d.fail}, {"ok", d.ok}, {"odd", d.odd}, {"addresses", d.addresses}});
+  return jsonReply({{"days", days}, {"summary", summary}, {"timeline", tl}, {"items", items}, {"geo", d_.geo && !d_.geo->empty()}});
+}
+
+namespace {
+
+bool plausibleAddress(const std::string& ip) {
+  if (ip.empty() || ip.size() > 45) return false;
+  for (unsigned char c : ip) if (!(std::isxdigit(c) || c == '.' || c == ':')) return false;
+  return true;
+}
+
+// The service a finding belongs to, from the observation type it came from.
+std::string serviceOfObservation(const std::string& t) {
+  if (t.rfind("log.auth", 0) == 0) return "ssh";
+  if (t.rfind("log.web", 0) == 0) return "web";
+  if (t.rfind("log.mail", 0) == 0 || t == "mail.header") return "mail";
+  if (t.rfind("log.db", 0) == 0) return "db";
+  if (t.rfind("log.dns", 0) == 0) return "dns";
+  if (t == "socket.inet") return "outbound";
+  return "";
+}
+
+bool findingMentions(const Finding& f, const std::string& ip) {
+  if (!f.evidence.is_object()) return f.stable_key.find(ip) != std::string::npos;
+  for (const char* k : {"src_ip", "remote_addr", "origin_ip"}) {
+    if (f.evidence.contains(k) && f.evidence[k].is_string() && f.evidence[k].get<std::string>() == ip) return true;
+  }
+  return f.stable_key.find(ip) != std::string::npos;
+}
+
+}  // namespace
+
+// Everything the agent knows about ONE address, in the scope of the account: who it is, what the threat lists say, what
+// it did on which machine and service (by day), the findings and incidents that name it, and a time-ordered list of events.
+HttpReply WebApi::address(const Principal& me, const HttpRequest& req) {
+  const std::string ip = qget(req.query, "ip");
+  if (!plausibleAddress(ip)) return error(400, "ip must be an address");
+  const int days = toInt(req.query, "days", 30, 1, 400);
+  const int64_t t = now();
+  const int64_t since = t - days * 86400LL;
+  auto rows = d_.store->activity(since, ip, true, 5000);
+  if (!rows) return error(500, rows.error());
+
+  json j = {{"ip", ip}, {"days", days}};
+  const bool is_local = GeoDb::isLocalAddress(ip);
+  j["local"] = is_local;
+  if (!is_local && d_.geo) {
+    if (const auto g = d_.geo->lookup(ip)) j["geo"] = {{"cc", g->cc}, {"region", g->region}, {"city", g->city}, {"lat", g->lat}, {"lon", g->lon}};
+  }
+  if (!is_local && d_.asn) {
+    if (const auto n = d_.asn->lookup(ip)) j["network"] = {{"asn", n->asn}, {"org", n->org}, {"hosting", n->hosting}};
+  }
+  if (!is_local && d_.intel) {
+    if (const auto hit = d_.intel->lookup(ip)) j["threat"] = {{"list", hit->list}, {"category", hit->category}};
+  }
+
+  std::map<std::string, std::array<int64_t, 3>> per_service, per_target;
+  std::map<std::pair<std::string, std::string>, std::array<int64_t, 5>> contact;  // (target, service) -> fail, ok, other, first, last
+  std::map<std::pair<std::string, std::string>, std::array<int64_t, 3>> per_day;  // (day, service)
+  int64_t first = 0, last = 0, fails = 0, oks = 0;
+  for (const auto& r : rows.value()) {
+    if (!me.sees(r.target)) continue;
+    auto add = [&](std::array<int64_t, 3>& a) { a[0] += r.fail; a[1] += r.ok; a[2] += r.other; };
+    add(per_service[r.service]);
+    add(per_target[r.target]);
+    add(per_day[{r.day, r.service}]);
+    auto& c = contact[{r.target, r.service}];
+    if (c[3] == 0 || r.first_ts < c[3]) c[3] = r.first_ts;
+    c[4] = std::max(c[4], r.last_ts);
+    c[0] += r.fail; c[1] += r.ok; c[2] += r.other;
+    first = first == 0 ? r.first_ts : std::min(first, r.first_ts);
+    last = std::max(last, r.last_ts);
+    fails += r.fail;
+    oks += r.ok;
+  }
+  j["first_seen"] = first;
+  j["last_seen"] = last;
+  j["services"] = json::object();
+  for (const auto& [s, a] : per_service) j["services"][s] = {{"fail", a[0]}, {"ok", a[1]}, {"other", a[2]}};
+  j["machines"] = json::object();
+  for (const auto& [m, a] : per_target) j["machines"][m] = {{"fail", a[0]}, {"ok", a[1]}, {"other", a[2]}};
+  j["daily"] = json::array();
+  for (const auto& [k, a] : per_day) j["daily"].push_back({{"day", k.first}, {"service", k.second}, {"fail", a[0]}, {"ok", a[1]}, {"other", a[2]}});
+
+  // what it tried: accounts and web requests (kept per machine of the scope)
+  std::set<std::string> users;
+  json web = json::array();
+  for (const auto& tc : d_.cfg.targets) {
+    if (!me.sees(tc.name) || !per_target.count(tc.name)) continue;
+    if (auto s = d_.store->listSources(since, tc.name, 3000)) {
+      for (const auto& r : s.value()) {
+        if (r.ip != ip) continue;
+        for (const auto& u : r.users) if (users.size() < 20) users.insert(u);
+        for (const auto& w : r.web) if (web.size() < 12) web.push_back({{"target", tc.name}, {"status", w.status}, {"method", w.method}, {"path", w.path}, {"categories", w.categories}, {"count", w.count}});
+      }
+    }
+    if (auto s = d_.store->listServices(since, tc.name, 2000)) {
+      for (const auto& r : s.value()) if (r.ip == ip) for (const auto& u : r.users) if (users.size() < 20) users.insert(u);
+    }
+  }
+  j["users"] = users;
+  j["web"] = web;
+
+  // findings and incidents that name the address
+  json findings = json::array();
+  std::set<int64_t> ids;
+  json events = json::array();
+  if (auto all = d_.store->listFindings("", 20000)) {
+    for (const auto& f : all.value()) {
+      if (!me.sees(f.target) || !findingMentions(f, ip)) continue;
+      ids.insert(f.id);
+      auto a = d_.store->latestAssessment(f.id);
+      if (findings.size() < 40) findings.push_back(findingSummary(f, a && a.value() ? a.value() : std::nullopt));
+      events.push_back({{"ts", f.first_seen}, {"kind", "finding"}, {"target", f.target}, {"service", serviceOfObservation(f.obs_type)}, {"title", f.title},
+                        {"rule", f.rule_id}, {"severity", toString(effectiveSeverity(f, a && a.value() ? a.value() : std::nullopt))}, {"finding_id", f.id}});
+    }
+  }
+  j["findings"] = findings;
+  json incs = json::array();
+  if (auto all = d_.store->listIncidents("", 500)) {
+    for (const auto& i : all.value()) {
+      if (!incidentVisible(me, i)) continue;
+      bool hit = std::any_of(i.finding_ids.begin(), i.finding_ids.end(), [&](int64_t id) { return ids.count(id) > 0; });
+      for (const auto& e : i.entities) if (e.is_object() && e.value("value", std::string()) == ip) hit = true;
+      if (!hit || incs.size() >= 10) continue;
+      incs.push_back({{"id", i.id}, {"title", i.title}, {"severity", toString(i.severity)}, {"status", i.status}, {"first_ts", i.first_ts}, {"last_ts", i.last_ts}, {"targets", i.targets}});
+      events.push_back({{"ts", i.first_ts}, {"kind", "incident"}, {"target", i.targets.empty() ? json("") : i.targets[0]}, {"service", ""}, {"title", i.title}, {"severity", toString(i.severity)}, {"incident_id", i.id}});
+    }
+  }
+  j["incidents"] = incs;
+  for (const auto& [k, c] : contact) {
+    events.push_back({{"ts", c[3]}, {"kind", "first_contact"}, {"target", k.first}, {"service", k.second}, {"fail", c[0]}, {"ok", c[1]}, {"other", c[2]}});
+    if (c[4] > c[3] + 3600) events.push_back({{"ts", c[4]}, {"kind", "last_contact"}, {"target", k.first}, {"service", k.second}});
+  }
+  std::stable_sort(events.begin(), events.end(), [](const json& a, const json& b) { return a.value("ts", int64_t(0)) < b.value("ts", int64_t(0)); });
+  j["events"] = events;
+
+  // verdict in words the console can show: the pattern, not a score
+  std::string risk = "low", why = "";
+  if (oks > 0 && fails >= 3) { risk = "critical"; why = "success_after_failures"; }
+  else if (j.contains("threat") && oks > 0) { risk = "critical"; why = "listed_success"; }
+  else if (j.contains("threat")) { risk = "high"; why = "listed"; }
+  else if (fails >= 20) { risk = "high"; why = "persistent"; }
+  else if (fails > 0 || !findings.empty()) { risk = "medium"; why = "probing"; }
+  j["risk"] = risk;
+  j["why"] = why;
+  return jsonReply(j);
+}
+
+// Addresses -> services -> machines: who is working against what, in the scope of the account.
+HttpReply WebApi::graph(const Principal& me, const HttpRequest& req) {
+  const int days = toInt(req.query, "days", 7, 1, 90);
+  const std::string target = qget(req.query, "target");
+  const int64_t t = now();
+  auto rows = d_.store->activity(t - days * 86400LL, "", false, 20000);
+  if (!rows) return error(500, rows.error());
+  struct Node { int64_t fail = 0, ok = 0, other = 0, last = 0; std::set<std::string> machines, services; };
+  std::map<std::string, Node> ips;
+  for (const auto& r : rows.value()) {
+    if (!me.sees(r.target) || (!target.empty() && r.target != target) || GeoDb::isLocalAddress(r.ip)) continue;
+    auto& n = ips[r.ip];
+    n.fail += r.fail; n.ok += r.ok; n.other += r.other;
+    n.last = std::max(n.last, r.last_ts);
+    n.machines.insert(r.target);
+    n.services.insert(r.service);
+  }
+  // which addresses matter most: a success after failures, a threat-list hit, then volume
+  auto score = [&](const std::string& ip, const Node& n) {
+    double s = static_cast<double>(n.fail + n.ok * 3 + n.other / 4);
+    if (n.ok > 0 && n.fail >= 3) s += 1e6;
+    if (d_.intel && d_.intel->lookup(ip)) s += 1e5;
+    s += static_cast<double>(n.services.size() + n.machines.size()) * 50;
+    return s;
+  };
+  std::vector<std::pair<double, std::string>> order;
+  for (const auto& [ip, n] : ips) order.emplace_back(score(ip, n), ip);
+  std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  const size_t kMax = 24;
+  std::set<std::string> keep;
+  json nodes = json::array();
+  for (size_t i = 0; i < order.size() && i < kMax; ++i) {
+    const std::string& ip = order[i].second;
+    const Node& n = ips[ip];
+    keep.insert(ip);
+    json x = {{"ip", ip}, {"fail", n.fail}, {"ok", n.ok}, {"other", n.other}, {"last_seen", n.last}, {"machines", n.machines.size()}, {"services", n.services.size()}};
+    if (d_.geo) if (const auto g = d_.geo->lookup(ip)) x["cc"] = g->cc;
+    if (d_.asn) if (const auto a = d_.asn->lookup(ip)) { x["org"] = a->org; x["hosting"] = a->hosting; }
+    if (d_.intel) if (const auto hit = d_.intel->lookup(ip)) x["threat"] = {{"list", hit->list}, {"category", hit->category}};
+    x["risk"] = (n.ok > 0 && n.fail >= 3) || x.contains("threat") ? (n.ok > 0 ? "critical" : "high") : n.fail >= 20 ? "high" : n.fail > 0 ? "medium" : "low";
+    nodes.push_back(std::move(x));
+  }
+  json edges = json::array();
+  std::set<std::string> services, machines;
+  for (const auto& r : rows.value()) {
+    if (!keep.count(r.ip) || !me.sees(r.target) || (!target.empty() && r.target != target)) continue;
+    edges.push_back({{"ip", r.ip}, {"service", r.service}, {"target", r.target}, {"fail", r.fail}, {"ok", r.ok}, {"other", r.other}});
+    services.insert(r.service);
+    machines.insert(r.target);
+  }
+  json ms = json::array();
+  std::map<std::string, size_t> open_by_target;
+  if (auto open = d_.store->listFindings("open", 100000)) for (const auto& f : open.value()) ++open_by_target[f.target];
+  for (const auto& m : machines) ms.push_back({{"name", m}, {"open", open_by_target[m]}});
+  json incs = json::array();
+  if (auto all = d_.store->listIncidents("open", 200)) {
+    for (const auto& i : all.value()) {
+      if (!incidentVisible(me, i)) continue;
+      for (const auto& e : i.entities) {
+        const std::string v = e.is_object() ? e.value("value", std::string()) : std::string();
+        if (keep.count(v)) incs.push_back({{"id", i.id}, {"ip", v}, {"title", i.title}, {"severity", toString(i.severity)}});
+      }
+    }
+  }
+  return jsonReply({{"days", days}, {"addresses", nodes}, {"edges", edges}, {"services", services}, {"machines", ms}, {"incidents", incs}, {"total_addresses", ips.size()}});
+}
+
+HttpReply WebApi::sources(const Principal& me, const HttpRequest& req) {
   const int days = toInt(req.query, "days", 7, 0, 3650);  // 0 = everything
   const std::string target = qget(req.query, "target");
   const int64_t t = now();
-  auto rows = d_.store->listSources(days == 0 ? 0 : t - days * 86400LL, target, 3000);
+  const int64_t since = days == 0 ? 0 : t - days * 86400LL;
+  Result<std::vector<Store::SourceRow>> rows = std::vector<Store::SourceRow>{};
+  if (me.admin || me.all_machines) {
+    rows = d_.store->listSources(since, target, 3000);
+  } else {
+    // Totals are kept per machine: ask for each machine of the scope and add them up, so a user never sees the counts of the others.
+    std::map<std::string, Store::SourceRow> merged;
+    for (const auto& tc : d_.cfg.targets) {
+      if (!me.sees(tc.name) || (!target.empty() && target != tc.name)) continue;
+      auto part = d_.store->listSources(since, tc.name, 3000);
+      if (!part) return error(500, part.error());
+      for (auto& r : part.value()) {
+        auto [it, fresh] = merged.try_emplace(r.ip, r);
+        if (fresh) continue;
+        auto& m = it->second;
+        m.first_ts = std::min(m.first_ts, r.first_ts);
+        m.last_ts = std::max(m.last_ts, r.last_ts);
+        m.ssh_fail += r.ssh_fail; m.ssh_ok += r.ssh_ok; m.scans += r.scans; m.web_hits += r.web_hits; m.web_4xx += r.web_4xx;
+        for (auto& x : r.targets) if (std::find(m.targets.begin(), m.targets.end(), x) == m.targets.end()) m.targets.push_back(x);
+        for (auto& x : r.users) if (m.users.size() < 12 && std::find(m.users.begin(), m.users.end(), x) == m.users.end()) m.users.push_back(x);
+        for (auto& w : r.web) {  // same request on several machines: one row, counts added
+          auto same = std::find_if(m.web.begin(), m.web.end(), [&](const Store::WebSample& s) { return s.status == w.status && s.method == w.method && s.path == w.path; });
+          if (same != m.web.end()) same->count += w.count; else m.web.push_back(w);
+        }
+        std::stable_sort(m.web.begin(), m.web.end(), [](const auto& a, const auto& b) { return a.count > b.count; });
+        if (m.web.size() > Store::kSourceWebSamples) m.web.resize(Store::kSourceWebSamples);
+      }
+    }
+    std::vector<Store::SourceRow> list;
+    for (auto& kv : merged) list.push_back(std::move(kv.second));
+    const auto total = [](const Store::SourceRow& r) { return r.ssh_fail + r.ssh_ok + r.scans + r.web_hits + r.web_4xx; };
+    std::stable_sort(list.begin(), list.end(), [&](const auto& a, const auto& b) { return total(a) != total(b) ? total(a) > total(b) : a.last_ts > b.last_ts; });
+    if (list.size() > 3000) list.resize(3000);
+    rows = std::move(list);
+  }
   if (!rows) return error(500, rows.error());
 
   json items = json::array();
@@ -447,6 +1057,8 @@ HttpReply WebApi::sources(const HttpRequest& req) {
     const char* risk = (r.ssh_ok > 0 && r.ssh_fail >= 3) ? "critical" : r.ssh_fail >= 8 ? "high" : (r.ssh_fail > 0 || r.scans > 0 || r.web_hits > 0) ? "medium" : "low";
     json x = {{"ip", r.ip}, {"local", is_local}, {"ssh_fail", r.ssh_fail}, {"ssh_ok", r.ssh_ok}, {"scans", r.scans}, {"web_hits", r.web_hits}, {"web_4xx", r.web_4xx},
               {"attempts", attempts}, {"first_seen", r.first_ts}, {"last_seen", r.last_ts}, {"targets", r.targets}, {"users", r.users}, {"risk", risk}};
+    x["web"] = json::array();
+    for (const auto& w : r.web) x["web"].push_back({{"status", w.status}, {"method", w.method}, {"path", w.path}, {"ua", w.ua}, {"categories", w.categories}, {"count", w.count}});
     if (g) {
       x["cc"] = g->cc;
       x["region"] = g->region;
@@ -458,6 +1070,13 @@ HttpReply WebApi::sources(const HttpRequest& req) {
       ++c.first;
       c.second += attempts;
     }
+    if (!is_local && d_.asn) {
+      if (const auto n = d_.asn->lookup(r.ip)) {
+        x["asn"] = n->asn;
+        x["org"] = n->org;
+        x["hosting"] = n->hosting;
+      }
+    }
     if (is_local) ++local;
     items.push_back(std::move(x));
   }
@@ -466,7 +1085,7 @@ HttpReply WebApi::sources(const HttpRequest& req) {
   std::sort(cs.begin(), cs.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
   for (size_t i = 0; i < cs.size() && i < 15; ++i) by_country.push_back({{"cc", cs[i].first}, {"addresses", cs[i].second.first}, {"attempts", cs[i].second.second}});
 
-  json geo = {{"available", d_.geo && !d_.geo->empty()}};
+  json geo = {{"available", d_.geo && !d_.geo->empty()}, {"asn_available", d_.asn && !d_.asn->empty()}};
   if (d_.geo && !d_.geo->empty()) {
     if (const auto b = d_.geo->meta("built_at")) geo["built_at"] = std::stoll(*b);
     geo["source"] = d_.geo->meta("source").value_or("");
@@ -477,11 +1096,12 @@ HttpReply WebApi::sources(const HttpRequest& req) {
 
 // ---- jobs -----------------------------------------------------------------------------------
 
-std::string WebApi::newJob(const std::string& kind) {
+std::string WebApi::newJob(const std::string& kind, const std::string& owner) {
   std::lock_guard<std::mutex> lock(mu_);
   Job j;
   j.id = std::to_string(now()) + "-" + std::to_string(++counter_);
   j.kind = kind;
+  j.owner = owner;
   j.started = now();
   job_order_.push_back(j.id);
   jobs_[j.id] = j;
@@ -504,10 +1124,10 @@ void WebApi::finishJob(const std::string& id, json result, const std::string& er
   it->second.error = error_text;
 }
 
-HttpReply WebApi::jobStatus(const std::string& id) {
+HttpReply WebApi::jobStatus(const Principal& me, const std::string& id) {
   std::lock_guard<std::mutex> lock(mu_);
   const auto it = jobs_.find(id);
-  if (it == jobs_.end()) return error(404, "no such job");
+  if (it == jobs_.end() || (!me.admin && it->second.owner != me.name)) return error(404, "no such job");
   const Job& j = it->second;
   json o = {{"id", j.id}, {"kind", j.kind}, {"state", j.state}, {"started", j.started}, {"finished", j.finished}};
   if (j.state == "done") o["result"] = j.result;
@@ -515,7 +1135,7 @@ HttpReply WebApi::jobStatus(const std::string& id) {
   return jsonReply(o);
 }
 
-HttpReply WebApi::startAnalysis(const json& body) {
+HttpReply WebApi::startAnalysis(const Principal& me, const json& body) {
   if (!d_.llm) return error(503, "the language model is not configured (llm.enabled: false)");
   Store& st = *d_.store;
   std::vector<Finding> fs;
@@ -524,7 +1144,7 @@ HttpReply WebApi::startAnalysis(const json& body) {
     for (const auto& id : body["ids"]) {
       if (!id.is_number_integer() || fs.size() >= kMaxAnalysisFindings || !seen.insert(id.get<int64_t>()).second) continue;
       auto f = st.getFinding(id.get<int64_t>());
-      if (f && f.value()) fs.push_back(*f.value());
+      if (f && f.value() && me.sees(f.value()->target)) fs.push_back(*f.value());
     }
   } else if (body.contains("filter") && body["filter"].is_object()) {
     const json& fl = body["filter"];
@@ -533,6 +1153,7 @@ HttpReply WebApi::startAnalysis(const json& body) {
     if (!all) return error(500, all.error());
     std::vector<Finding> pick;
     for (auto& f : all.value()) {
+      if (!me.sees(f.target)) continue;
       if (fl.contains("target") && fl["target"].is_string() && !fl["target"].get<std::string>().empty() && f.target != fl["target"].get<std::string>()) continue;
       if (fl.contains("collector") && fl["collector"].is_string() && !fl["collector"].get<std::string>().empty() && f.collector != fl["collector"].get<std::string>()) continue;
       if (f.severity < min) continue;
@@ -549,7 +1170,7 @@ HttpReply WebApi::startAnalysis(const json& body) {
     std::lock_guard<std::mutex> lock(mu_);
     if (running_ >= kMaxRunningJobs) return error(429, "too many analyses running: wait for one to finish");
   }
-  const std::string id = newJob("analysis");
+  const std::string id = newJob("analysis", me.name);
   std::lock_guard<std::mutex> lock(mu_);
   threads_.emplace_back([this, id, fs = std::move(fs), question = std::move(question)]() mutable { runAnalysis(id, std::move(fs), std::move(question)); });
   return jsonReply({{"job", id}}, 202);
@@ -590,7 +1211,7 @@ void WebApi::runAnalysis(const std::string& id, std::vector<Finding> findings, s
   else finishJob(id, {{"analyses", out}}, "");
 }
 
-HttpReply WebApi::startReport(const json& body) {
+HttpReply WebApi::startReport(const Principal& me, const json& body) {
   const std::string kind = body.value("kind", std::string("digest"));
   if (kind != "digest" && kind != "alert") return error(400, "kind must be digest or alert");
   const int hours = std::max(1, std::min(24 * 30, body.value("hours", 24)));
@@ -600,29 +1221,32 @@ HttpReply WebApi::startReport(const json& body) {
     std::lock_guard<std::mutex> lock(mu_);
     if (running_ >= kMaxRunningJobs) return error(429, "too many jobs running: wait for one to finish");
   }
-  const std::string id = newJob("report");
+  const std::string id = newJob("report", me.name);
   std::lock_guard<std::mutex> lock(mu_);
-  threads_.emplace_back([this, id, kind, hours, synth] { runReport(id, kind, hours, synth); });
+  threads_.emplace_back([this, id, kind, hours, synth, me] { runReport(id, kind, hours, synth, me); });
   return jsonReply({{"job", id}}, 202);
 }
 
-void WebApi::runReport(const std::string& id, std::string kind, int hours, bool synthesize) {
+void WebApi::runReport(const std::string& id, std::string kind, int hours, bool synthesize, Principal me) {
   Store& st = *d_.store;
   const int64_t t = now();
+  ReportContext ctx = d_.report_ctx;
+  if (!(me.admin || me.all_machines)) ctx.visible = [me](const std::string& target) { return me.sees(target); };
   Result<Report> rep = err("unreachable");
   if (kind == "digest") {
-    rep = buildDigestReport(st, t - hours * 3600LL, t, *parseSeverity(d_.cfg.alerting.digest_min_severity), d_.report_ctx);
+    rep = buildDigestReport(st, t - hours * 3600LL, t, *parseSeverity(d_.cfg.alerting.digest_min_severity), ctx);
   } else {
     const Severity thr = *parseSeverity(d_.cfg.alerting.min_severity);
     auto open = st.listFindings("open", 100000);
     if (!open) { finishJob(id, {}, open.error()); return; }
     std::vector<Finding> pick;
     for (auto& f : open.value()) {
+      if (ctx.visible && !ctx.visible(f.target)) continue;
       auto a = st.latestAssessment(f.id);
       if (isVulnFinding(f) && hasTag(f, "established")) continue;
       if (effectiveSeverity(f, a && a.value() ? a.value() : std::nullopt) >= thr) pick.push_back(std::move(f));
     }
-    rep = buildAlertReport(st, pick, d_.report_ctx, t);
+    rep = buildAlertReport(st, pick, ctx, t);
   }
   if (!rep) { finishJob(id, {}, rep.error()); return; }
   Report r = std::move(rep.value());
@@ -789,7 +1413,7 @@ HttpReply WebApi::resetAll(const json& body) {
 
 // ---- "ask the agent" --------------------------------------------------------------------------------------
 
-HttpReply WebApi::startAsk(const json& body) {
+HttpReply WebApi::startAsk(const Principal& me, const json& body) {
   if (!d_.llm) return error(503, "the language model is not configured (llm.enabled: false)");
   std::string question = body.value("question", std::string());
   while (!question.empty() && std::isspace(static_cast<unsigned char>(question.back()))) question.pop_back();
@@ -799,24 +1423,29 @@ HttpReply WebApi::startAsk(const json& body) {
   if (!target.empty()) {
     const bool known = std::any_of(d_.cfg.targets.begin(), d_.cfg.targets.end(), [&](const TargetConfig& t) { return t.name == target; });
     if (!known) return error(400, "unknown target");
+    if (!me.sees(target)) return error(403, "this machine is outside your scope");
   }
+  const bool scoped = !(me.admin || me.all_machines);
+  std::vector<std::string> scope;
+  if (scoped) for (const auto& tc : d_.cfg.targets) if (me.sees(tc.name)) scope.push_back(tc.name);
   const int hours = body.contains("hours") && body["hours"].is_number_integer() ? std::max(0, std::min(90 * 24, body["hours"].get<int>())) : 0;
   {
     std::lock_guard<std::mutex> lock(mu_);
     if (running_ >= kMaxRunningJobs) return error(429, "too many jobs running: wait for one to finish");
   }
-  const std::string id = newJob("ask");
+  const std::string id = newJob("ask", me.name);
   std::lock_guard<std::mutex> lock(mu_);
-  threads_.emplace_back([this, id, question = std::move(question), target = std::move(target), hours]() mutable { runAsk(id, std::move(question), std::move(target), hours); });
+  threads_.emplace_back([this, id, question = std::move(question), target = std::move(target), hours, scoped, scope = std::move(scope)]() mutable { runAsk(id, std::move(question), std::move(target), hours, scoped, std::move(scope)); });
   return jsonReply({{"job", id}}, 202);
 }
 
-void WebApi::runAsk(const std::string& id, std::string question, std::string target, int hours) {
+void WebApi::runAsk(const std::string& id, std::string question, std::string target, int hours, bool scoped, std::vector<std::string> scope) {
   std::lock_guard<std::mutex> llm_lock(llm_mu_);
   const int64_t t = now();
   const std::string lang = askLanguage(question, d_.cfg.language);
   std::vector<std::string> configured;
-  for (const auto& tc : d_.cfg.targets) configured.push_back(tc.name);
+  if (scoped) configured = scope;
+  else for (const auto& tc : d_.cfg.targets) configured.push_back(tc.name);
   const std::vector<std::string> targets = !target.empty() ? std::vector<std::string>{target} : askTargets(question, configured);
   AskWindow window = parseAskWindow(question, t, lang);
   if (hours > 0) {
@@ -826,7 +1455,7 @@ void WebApi::runAsk(const std::string& id, std::string question, std::string tar
     window.label = lang == "en" ? "the last " + std::to_string(hours) + " hours (chosen in the console)" : "le ultime " + std::to_string(hours) + " ore (scelte nella console)";
   }
   spdlog::info("console question ({} chars) about {}: {}", question.size(), targets.empty() ? std::string("all machines") : targets.front() + (targets.size() > 1 ? ",..." : ""), window.label);
-  const AskContext ctx = gatherAskContext(*d_.store, targets, configured, window);
+  const AskContext ctx = gatherAskContext(*d_.store, targets, configured, window, scoped, d_.asn);
 
   Reasoner reasoner(*d_.llm, d_.llm_options);
   auto ans = reasoner.ask({question, ctx.facts, ctx.finding_ids}, lang == "en" ? "english" : "italiano");

@@ -1,0 +1,109 @@
+# Container rules (collector `containers`, Docker state files read-only; never the engine's socket).
+# The first two are about the engine, the others about how one container is configured: each of these settings removes a
+# layer of the isolation that makes a container safer than a process on the host.
+
+- id: CNT-001
+  title: Docker socket is accessible to every user
+  severity: critical
+  mitre: [T1610, T1611]
+  description: >
+    /var/run/docker.sock is readable or writable by everyone. Whoever can talk to it can start a container that mounts
+    the host's root filesystem: it is root on the machine without a password.
+  remediation: Restore the socket's mode to 0660 owned by root:docker (the engine does it by itself at restart) and find what changed it.
+  match:
+    type: docker.socket
+    tags_any: [socket_world_accessible]
+
+- id: CNT-002
+  title: Docker socket mounted inside a container
+  severity: high
+  mitre: [T1611]
+  description: >
+    A container has the engine's socket mounted. Anything that compromises that container controls the engine, and
+    through it the host: it is a documented way out of the container.
+  remediation: Remove the mount, or give the container an engine proxy that only allows what it needs (read-only listing).
+  match:
+    type: container.state
+    tags_any: [docker_socket_mounted]
+    where:
+      - {field: running, op: equals, value: true}
+
+- id: CNT-003
+  title: Privileged container
+  severity: high
+  mitre: [T1611]
+  description: >
+    A container runs with --privileged: it has every capability, sees the host's devices and can load kernel modules.
+    It is not isolated from the host in any meaningful way.
+  remediation: Drop --privileged and add only the specific capabilities or devices the workload needs.
+  match:
+    type: container.state
+    tags_any: [privileged]
+    where:
+      - {field: running, op: equals, value: true}
+
+- id: CNT-004
+  title: Container shares the host's namespaces
+  severity: medium
+  mitre: [T1611]
+  description: >
+    A container uses the host's network, PID, IPC or user namespace. With the host PID namespace it sees and can signal
+    every process of the machine; with the host network it reaches services that listen only on localhost.
+  remediation: Use the default namespaces unless the workload truly needs host access (monitoring agents sometimes do, and those can be accepted as normal).
+  match:
+    type: container.state
+    tags_any: [host_network, host_pid, host_ipc, host_userns]
+    where:
+      - {field: running, op: equals, value: true}
+      - not: {field: privileged, op: equals, value: true}
+
+- id: CNT-005
+  title: Container has the host's root or a sensitive host directory mounted
+  severity: high
+  mitre: [T1611]
+  description: >
+    A container mounts / or a sensitive host directory read-write (/etc, /root, /proc, /sys, /boot, /dev, /home).
+    Writing there changes the host: a new user, a new SSH key, a cron job.
+  remediation: Mount only the specific directory the container needs, read-only when possible.
+  match:
+    type: container.state
+    tags_any: [host_root_mounted, sensitive_host_mount]
+    where:
+      - {field: running, op: equals, value: true}
+
+- id: CNT-006
+  title: Container with a dangerous capability
+  severity: medium
+  mitre: [T1611]
+  description: >
+    A container was given a capability that makes escaping easy (SYS_ADMIN, SYS_PTRACE, SYS_MODULE, SYS_RAWIO,
+    DAC_READ_SEARCH, NET_ADMIN, BPF...). The evidence lists the capabilities added.
+  remediation: Remove the capability, or confirm the workload needs it and accept the finding with a reason.
+  match:
+    type: container.state
+    tags_any: [dangerous_capability]
+    where:
+      - {field: running, op: equals, value: true}
+      - not: {field: privileged, op: equals, value: true}
+
+- id: CNT-007
+  title: New container not seen during the baseline
+  severity: medium
+  mitre: [T1610]
+  description: A container (name and image) that did not exist when the baseline was learned is present. Attackers start containers for miners and to hide tools.
+  remediation: Check who started it and from which image; compare with your deployments.
+  match:
+    type: container.state
+    drift: container.instance
+
+- id: CNT-008
+  title: Container ports published on every interface
+  severity: low
+  mitre: [T1133]
+  description: >
+    A running container publishes ports on 0.0.0.0: Docker opens them in the firewall by itself, bypassing rules such as
+    ufw. A database or admin panel published this way is reachable from the whole network.
+  remediation: Publish on 127.0.0.1 (-p 127.0.0.1:8080:80) or put the service behind a proxy; filter with the DOCKER-USER chain.
+  match:
+    type: container.state
+    tags_all: [published_on_all_interfaces]

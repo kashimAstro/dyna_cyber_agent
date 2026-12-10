@@ -59,7 +59,18 @@ Result<Synthesis> Reasoner::synthesize(const SynthesisInput& in) {
     return err(resp.error());
   }
   consecutive_failures_ = 0;
-  if (resp.value().finish_reason == "length") return err("model reply truncated");
+  if (resp.value().finish_reason == "length") {
+    // Cut by the token limit although the schema bounds the reply: once more with room for the worst case the schema allows.
+    const size_t worst = schemaWorstTokens(req.schema) + 64;
+    const size_t room = opts_.context_tokens > prompt.estimated_tokens + kPromptMargin ? opts_.context_tokens - prompt.estimated_tokens - kPromptMargin : 0;
+    const int bigger = static_cast<int>(std::min<size_t>(std::max<size_t>(worst, static_cast<size_t>(req.max_tokens) * 3 / 2), room));
+    if (bigger <= req.max_tokens) return err("model reply truncated");
+    spdlog::warn("LLM reply cut at {} tokens: retrying once with {}", req.max_tokens, bigger);
+    req.max_tokens = bigger;
+    resp = client_.chat(req);
+    if (!resp) return err(resp.error());
+    if (resp.value().finish_reason == "length") return err("model reply truncated");
+  }
   std::unordered_set<int64_t> ids(prompt.finding_ids.begin(), prompt.finding_ids.end());
   auto parsed = parseSynthesis(resp.value().content, ids);
   if (!parsed) return err(parsed.error());
@@ -99,7 +110,18 @@ Result<AskAnswer> Reasoner::ask(const AskInput& in, const std::string& language)
     return err(resp.error());
   }
   consecutive_failures_ = 0;
-  if (resp.value().finish_reason == "length") return err("model reply truncated");
+  if (resp.value().finish_reason == "length") {
+    // Cut by the token limit although the schema bounds the reply: once more with room for the worst case the schema allows.
+    const size_t worst = schemaWorstTokens(req.schema) + 64;
+    const size_t room = opts_.context_tokens > prompt.estimated_tokens + kPromptMargin ? opts_.context_tokens - prompt.estimated_tokens - kPromptMargin : 0;
+    const int bigger = static_cast<int>(std::min<size_t>(std::max<size_t>(worst, static_cast<size_t>(req.max_tokens) * 3 / 2), room));
+    if (bigger <= req.max_tokens) return err("model reply truncated");
+    spdlog::warn("LLM reply cut at {} tokens: retrying once with {}", req.max_tokens, bigger);
+    req.max_tokens = bigger;
+    resp = client_.chat(req);
+    if (!resp) return err(resp.error());
+    if (resp.value().finish_reason == "length") return err("model reply truncated");
+  }
   std::unordered_set<int64_t> ids(prompt.finding_ids.begin(), prompt.finding_ids.end());
   auto parsed = parseAskAnswer(resp.value().content, ids);
   if (!parsed) return err(parsed.error());
@@ -126,8 +148,10 @@ Result<std::vector<Analysis>> Reasoner::analyze(const std::string& target, std::
     std::vector<Finding> trial = cur;
     trial.push_back(f);
     const bool too_many = trial.size() > opts_.max_findings_per_call;
+    // The reply must be able to end by itself: no more findings per call than their worst-case answers fit in max_tokens.
+    const bool too_long = !cur.empty() && analysisWorstTokens(trial.size()) > static_cast<size_t>(opts_.max_tokens);
     const bool too_big = !cur.empty() && buildPrompt(target, trial, host_context, opts_.language, opts_.admin_focus).estimated_tokens > budget;
-    if (too_many || too_big) batches.emplace_back();
+    if (too_many || too_big || too_long) batches.emplace_back();
     batches.back().push_back(std::move(f));
   }
 

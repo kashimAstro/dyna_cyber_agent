@@ -87,6 +87,16 @@ CREATE TABLE IF NOT EXISTS conn_events (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_conn_events ON conn_events(target, dest, port, ts);
+CREATE TABLE IF NOT EXISTS web_users (
+  name TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  all_machines INTEGER NOT NULL DEFAULT 1,
+  machines TEXT NOT NULL DEFAULT '[]',
+  password_hash TEXT NOT NULL,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_login INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS exclusions (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -113,7 +123,7 @@ Result<std::optional<int64_t>> Store::firstSeenOf(const std::string& fingerprint
   q.text(1, fingerprint);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<int64_t>{};
-  if (rc != SQLITE_ROW) return err(std::string("first_seen: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("first_seen: ") + dbError(db_));
   return std::optional<int64_t>(sqlite3_column_int64(q.s, 0));
 }
 
@@ -125,7 +135,7 @@ Result<bool> Store::integrityFlagged(const std::string& target, const std::strin
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_ROW) return true;
   if (rc == SQLITE_DONE) return false;
-  return err(std::string("integrity lookup: ") + sqlite3_errmsg(db_));
+  return err(std::string("integrity lookup: ") + dbError(db_));
 }
 
 // ---- packages ---------------------------------------------------------------------------------------------------
@@ -135,7 +145,7 @@ Result<bool> Store::recordPackageData(const std::string& target, const std::vect
   if (events.empty() && files.empty()) return true;
   if (auto r = exec("BEGIN IMMEDIATE"); !r) return err(r.error());
   auto fail = [this](const std::string& m) {
-    const std::string e = sqlite3_errmsg(db_);
+    const std::string e = dbError(db_);
     exec("ROLLBACK");
     return err(m + ": " + e);
   };
@@ -178,7 +188,7 @@ Result<std::optional<Store::PackageOwner>> Store::packageOwning(const std::strin
   q.text(2, path);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<PackageOwner>{};
-  if (rc != SQLITE_ROW) return err(std::string("package owner: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("package owner: ") + dbError(db_));
   return std::optional<PackageOwner>(PackageOwner{col(q.s, 0), sqlite3_column_int64(q.s, 1)});
 }
 
@@ -189,7 +199,7 @@ Result<std::optional<Store::PackageEvent>> Store::lastPackageEvent(const std::st
   q.text(2, package);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<PackageEvent>{};
-  if (rc != SQLITE_ROW) return err(std::string("last package event: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("last package event: ") + dbError(db_));
   return std::optional<PackageEvent>(PackageEvent{sqlite3_column_int64(q.s, 0), col(q.s, 1), col(q.s, 2), col(q.s, 3), col(q.s, 4)});
 }
 
@@ -208,7 +218,7 @@ Result<size_t> Store::packageFileCount(const std::string& target) {
   std::lock_guard<std::recursive_mutex> lock(mu_);
   Stmt q(db_, "SELECT COUNT(*) FROM pkg_files WHERE target=?");
   q.text(1, target);
-  if (sqlite3_step(q.s) != SQLITE_ROW) return err(std::string("package files: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(q.s) != SQLITE_ROW) return err(std::string("package files: ") + dbError(db_));
   return static_cast<size_t>(sqlite3_column_int64(q.s, 0));
 }
 
@@ -217,7 +227,7 @@ Result<std::optional<int64_t>> Store::facetFirstSeen(const std::string& target, 
   Stmt q(db_, "SELECT MIN(first_seen) FROM baseline WHERE target=? AND facet=?");
   q.text(1, target);
   q.text(2, facet);
-  if (sqlite3_step(q.s) != SQLITE_ROW) return err(std::string("facet first seen: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(q.s) != SQLITE_ROW) return err(std::string("facet first seen: ") + dbError(db_));
   if (sqlite3_column_type(q.s, 0) == SQLITE_NULL) return std::optional<int64_t>{};
   return std::optional<int64_t>(sqlite3_column_int64(q.s, 0));
 }
@@ -243,7 +253,7 @@ Result<int64_t> Store::saveIncident(const IncidentRow& row) {
   std::lock_guard<std::recursive_mutex> lock(mu_);
   if (auto r = exec("BEGIN IMMEDIATE"); !r) return err(r.error());
   auto fail = [this](const std::string& m) {
-    const std::string e = sqlite3_errmsg(db_);
+    const std::string e = dbError(db_);
     exec("ROLLBACK");
     return err(m + ": " + e);
   };
@@ -319,7 +329,7 @@ Result<std::optional<Store::IncidentRow>> Store::getIncident(int64_t id) {
   sqlite3_bind_int64(q.s, 1, id);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<IncidentRow>{};
-  if (rc != SQLITE_ROW) return err(std::string("get incident: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("get incident: ") + dbError(db_));
   IncidentRow r = incidentFromRow(q.s);
   Stmt m(db_, "SELECT finding_id FROM incident_findings WHERE incident_id=? ORDER BY finding_id");
   sqlite3_bind_int64(m.s, 1, id);
@@ -349,7 +359,7 @@ Result<std::optional<int64_t>> Store::incidentOfFinding(int64_t finding_id) {
   sqlite3_bind_int64(q.s, 1, finding_id);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<int64_t>{};
-  if (rc != SQLITE_ROW) return err(std::string("incident of finding: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("incident of finding: ") + dbError(db_));
   return std::optional<int64_t>(sqlite3_column_int64(q.s, 0));
 }
 
@@ -358,7 +368,7 @@ Result<bool> Store::deleteIncident(int64_t id) {
   for (const char* sql : {"DELETE FROM incident_findings WHERE incident_id=?", "DELETE FROM incidents WHERE id=?"}) {
     Stmt d(db_, sql);
     sqlite3_bind_int64(d.s, 1, id);
-    if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("delete incident: ") + sqlite3_errmsg(db_));
+    if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("delete incident: ") + dbError(db_));
   }
   return true;
 }
@@ -376,7 +386,7 @@ Result<bool> Store::recordLogin(const LoginRecord& r) {
   sqlite3_bind_double(ins.s, 6, r.lat);
   sqlite3_bind_double(ins.s, 7, r.lon);
   sqlite3_bind_int(ins.s, 8, r.located ? 1 : 0);
-  if (sqlite3_step(ins.s) != SQLITE_DONE) return err(std::string("record login: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(ins.s) != SQLITE_DONE) return err(std::string("record login: ") + dbError(db_));
   return true;
 }
 
@@ -387,7 +397,7 @@ Result<std::optional<Store::LoginRecord>> Store::lastLocatedLogin(const std::str
   sqlite3_bind_int64(q.s, 2, before_ts);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<LoginRecord>{};
-  if (rc != SQLITE_ROW) return err(std::string("last login: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("last login: ") + dbError(db_));
   LoginRecord r;
   r.ts = sqlite3_column_int64(q.s, 0);
   r.target = col(q.s, 1);
@@ -415,7 +425,7 @@ Result<bool> Store::recordConnections(const std::string& target, const std::vect
     ins.text(4, e.comm);
     sqlite3_bind_int64(ins.s, 5, e.ts);
     if (sqlite3_step(ins.s) != SQLITE_DONE) {
-      const std::string m = sqlite3_errmsg(db_);
+      const std::string m = dbError(db_);
       exec("ROLLBACK");
       return err("record connection: " + m);
     }
@@ -465,14 +475,14 @@ Result<bool> Store::acceptFinding(int64_t id, int64_t now, const std::string& no
   for (const auto& a : added) aj.push_back({{"facet", a.facet}, {"key", a.key}});
   Stmt u(db_, "UPDATE findings SET status='accepted' WHERE id=?");
   sqlite3_bind_int64(u.s, 1, id);
-  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("accept finding: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("accept finding: ") + dbError(db_));
   Stmt a(db_, "INSERT OR REPLACE INTO acceptances(finding_id,accepted_at,expires_at,note,added) VALUES(?,?,?,?,?)");
   sqlite3_bind_int64(a.s, 1, id);
   sqlite3_bind_int64(a.s, 2, now);
   sqlite3_bind_int64(a.s, 3, expires_at);
   a.text(4, note.substr(0, 500));
   a.text(5, aj.dump());
-  if (sqlite3_step(a.s) != SQLITE_DONE) return err(std::string("record acceptance: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(a.s) != SQLITE_DONE) return err(std::string("record acceptance: ") + dbError(db_));
   return true;
 }
 
@@ -482,7 +492,7 @@ Result<std::optional<Store::Acceptance>> Store::acceptanceOf(int64_t id) {
   sqlite3_bind_int64(q.s, 1, id);
   const int rc = sqlite3_step(q.s);
   if (rc == SQLITE_DONE) return std::optional<Acceptance>{};
-  if (rc != SQLITE_ROW) return err(std::string("acceptance: ") + sqlite3_errmsg(db_));
+  if (rc != SQLITE_ROW) return err(std::string("acceptance: ") + dbError(db_));
   Acceptance a;
   a.finding_id = sqlite3_column_int64(q.s, 0);
   a.accepted_at = sqlite3_column_int64(q.s, 1);
@@ -504,7 +514,7 @@ Result<size_t> Store::removeFromBaseline(const std::string& target, const std::v
     d.text(1, target);
     d.text(2, i.facet);
     d.text(3, i.key);
-    if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("baseline delete: ") + sqlite3_errmsg(db_));
+    if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("baseline delete: ") + dbError(db_));
     n += static_cast<size_t>(sqlite3_changes(db_));
   }
   return n;
@@ -524,7 +534,7 @@ Result<bool> Store::reopenFinding(int64_t id, int64_t now) {
   }
   Stmt u(db_, "UPDATE findings SET status='open', resolved_at=0 WHERE id=?");
   sqlite3_bind_int64(u.s, 1, id);
-  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("reopen finding: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("reopen finding: ") + dbError(db_));
   Stmt d(db_, "DELETE FROM acceptances WHERE finding_id=?");
   sqlite3_bind_int64(d.s, 1, id);
   sqlite3_step(d.s);
@@ -564,7 +574,7 @@ Result<int64_t> Store::addExclusion(const Exclusion& x) {
   u.text(4, x.note.substr(0, 300));
   sqlite3_bind_int64(u.s, 5, x.created_at);
   sqlite3_bind_int64(u.s, 6, x.expires_at);
-  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("add exclusion: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(u.s) != SQLITE_DONE) return err(std::string("add exclusion: ") + dbError(db_));
   Stmt q(db_, "SELECT id FROM exclusions WHERE kind=? AND pattern=? AND target=?");
   q.text(1, x.kind);
   q.text(2, x.pattern);
@@ -577,7 +587,7 @@ Result<bool> Store::deleteExclusion(int64_t id) {
   std::lock_guard<std::recursive_mutex> lock(mu_);
   Stmt d(db_, "DELETE FROM exclusions WHERE id=?");
   sqlite3_bind_int64(d.s, 1, id);
-  if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("delete exclusion: ") + sqlite3_errmsg(db_));
+  if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("delete exclusion: ") + dbError(db_));
   return sqlite3_changes(db_) > 0;
 }
 
@@ -610,6 +620,94 @@ Result<size_t> Store::resolveExcluded(const ExclusionSet& set, int64_t now) {
     if (set.find(f.target, f.rule_id, f.obs_type, f.evidence)) ids.push_back(f.id);
   }
   return resolveFindings(ids, now);
+}
+
+// ---- console users ----------------------------------------------------------------------------------------------
+
+namespace {
+Store::WebUser webUserRow(sqlite3_stmt* s) {
+  Store::WebUser u;
+  u.name = col(s, 0);
+  u.role = col(s, 1);
+  u.all_machines = sqlite3_column_int(s, 2) != 0;
+  const auto j = nlohmann::json::parse(col(s, 3), nullptr, false);
+  if (j.is_array()) for (const auto& m : j) if (m.is_string()) u.machines.push_back(m.get<std::string>());
+  u.password_hash = col(s, 4);
+  u.disabled = sqlite3_column_int(s, 5) != 0;
+  u.created_at = sqlite3_column_int64(s, 6);
+  u.last_login = sqlite3_column_int64(s, 7);
+  return u;
+}
+constexpr const char* kWebUserCols = "name,role,all_machines,machines,password_hash,disabled,created_at,last_login";
+}  // namespace
+
+Result<bool> Store::createWebUser(const WebUser& u) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt s(db_, "INSERT OR IGNORE INTO web_users(name,role,all_machines,machines,password_hash,disabled,created_at,last_login) VALUES(?,?,?,?,?,?,?,0)");
+  s.text(1, u.name);
+  s.text(2, u.role);
+  sqlite3_bind_int(s.s, 3, u.all_machines ? 1 : 0);
+  s.text(4, nlohmann::json(u.machines).dump());
+  s.text(5, u.password_hash);
+  sqlite3_bind_int(s.s, 6, u.disabled ? 1 : 0);
+  sqlite3_bind_int64(s.s, 7, u.created_at);
+  if (sqlite3_step(s.s) != SQLITE_DONE) return err(std::string("create user: ") + dbError(db_));
+  return sqlite3_changes(db_) > 0;
+}
+
+Result<std::optional<Store::WebUser>> Store::getWebUser(const std::string& name) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt q(db_, (std::string("SELECT ") + kWebUserCols + " FROM web_users WHERE name=?").c_str());
+  q.text(1, name);
+  if (sqlite3_step(q.s) != SQLITE_ROW) return std::optional<WebUser>();
+  return std::optional<WebUser>(webUserRow(q.s));
+}
+
+Result<std::vector<Store::WebUser>> Store::listWebUsers() {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt q(db_, (std::string("SELECT ") + kWebUserCols + " FROM web_users ORDER BY name").c_str());
+  std::vector<WebUser> out;
+  while (sqlite3_step(q.s) == SQLITE_ROW) out.push_back(webUserRow(q.s));
+  return out;
+}
+
+Result<bool> Store::updateWebUser(const std::string& name, const WebUserPatch& p) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  auto cur = getWebUser(name);
+  if (!cur) return err(cur.error());
+  if (!cur.value()) return false;
+  WebUser u = *cur.value();
+  if (p.role) u.role = *p.role;
+  if (p.all_machines) u.all_machines = *p.all_machines;
+  if (p.machines) u.machines = *p.machines;
+  if (p.disabled) u.disabled = *p.disabled;
+  if (p.password_hash) u.password_hash = *p.password_hash;
+  Stmt s(db_, "UPDATE web_users SET role=?,all_machines=?,machines=?,password_hash=?,disabled=? WHERE name=?");
+  s.text(1, u.role);
+  sqlite3_bind_int(s.s, 2, u.all_machines ? 1 : 0);
+  s.text(3, nlohmann::json(u.machines).dump());
+  s.text(4, u.password_hash);
+  sqlite3_bind_int(s.s, 5, u.disabled ? 1 : 0);
+  s.text(6, name);
+  if (sqlite3_step(s.s) != SQLITE_DONE) return err(std::string("update user: ") + dbError(db_));
+  return true;
+}
+
+Result<bool> Store::deleteWebUser(const std::string& name) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt d(db_, "DELETE FROM web_users WHERE name=?");
+  d.text(1, name);
+  if (sqlite3_step(d.s) != SQLITE_DONE) return err(std::string("delete user: ") + dbError(db_));
+  return sqlite3_changes(db_) > 0;
+}
+
+Result<bool> Store::touchWebUserLogin(const std::string& name, int64_t ts) {
+  std::lock_guard<std::recursive_mutex> lock(mu_);
+  Stmt s(db_, "UPDATE web_users SET last_login=? WHERE name=?");
+  sqlite3_bind_int64(s.s, 1, ts);
+  s.text(2, name);
+  if (sqlite3_step(s.s) != SQLITE_DONE) return err(std::string("touch user: ") + dbError(db_));
+  return sqlite3_changes(db_) > 0;
 }
 
 // ---- maintenance ------------------------------------------------------------------------------------------------
@@ -653,10 +751,10 @@ Result<Store::ResetResult> Store::resetAll(bool keep_exclusions, int64_t now) {
   }
   if (auto r = exec("BEGIN IMMEDIATE"); !r) return err(r.error());
   for (const auto& n : names) {
-    if (keep_exclusions && n == "exclusions") continue;
+    if ((keep_exclusions && n == "exclusions") || n == "web_users") continue;  // the console accounts are configuration, not learned data
     Stmt d(db_, ("DELETE FROM \"" + n + "\"").c_str());
     if (sqlite3_step(d.s) != SQLITE_DONE) {
-      const std::string m = sqlite3_errmsg(db_);
+      const std::string m = dbError(db_);
       exec("ROLLBACK");
       return err("reset failed on table " + n + " (nothing was deleted): " + m);
     }

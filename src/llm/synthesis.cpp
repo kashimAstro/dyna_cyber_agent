@@ -64,6 +64,7 @@ PromptParts buildSynthesisPrompt(const SynthesisInput& in, const std::string& la
                "in the summary, in time order, and do not repeat its findings separately. Their finding ids may not all appear in 'security_findings'.\n"
                "- Vulnerabilities (the 'vulnerabilities' object) get AT MOST two sentences, only about what is actually exploited (kev) "
                "or new; never list CVEs one by one. Say nothing about vulnerabilities when there is nothing notable.\n"
+               "- 'hostile_addresses' are addresses on public threat lists. Always mention them, say which services each one touched (a login on any is the top priority) and link the findings that share it in one correlation.\n"
                "- 'previous_reports' are what the administrator already read. Do NOT repeat their content: mention only what is new "
                "or has changed, and refer to older items briefly (e.g. 'still open') without re-explaining them.\n";
   nlohmann::json items = nlohmann::json::array();
@@ -79,7 +80,9 @@ PromptParts buildSynthesisPrompt(const SynthesisInput& in, const std::string& la
   }
   nlohmann::json prev = nlohmann::json::array();
   for (const auto& p : in.previous) prev.push_back(util::toValidUtf8(p.substr(0, 700)));
-  const nlohmann::json doc = {{"report_kind", in.kind},
+  std::vector<Finding> shown;
+  for (const auto& it : in.items) if (shown.size() < kMaxPromptItems) shown.push_back(it.finding);
+  nlohmann::json doc = {{"report_kind", in.kind},
                               {"host", util::toValidUtf8(in.host.substr(0, 100))},
                               {"incidents", in.incidents},
                               {"security_findings", items},
@@ -87,6 +90,7 @@ PromptParts buildSynthesisPrompt(const SynthesisInput& in, const std::string& la
                               {"already_reported_open_findings", in.carry_over},
                               {"vulnerabilities", in.vulnerabilities},
                               {"previous_reports", prev}};
+  if (const auto hostile = hostileAddresses(shown); !hostile.empty()) doc["hostile_addresses"] = hostile;
   std::string body = doc.dump();
   for (size_t pos; (pos = body.find("TELEMETRY>>>")) != std::string::npos;) body.insert(pos + 9, "_");
   out.user =

@@ -2,7 +2,7 @@ language: it           # it | en - ONE setting for the mail labels, the AI text 
 log_level: info
 log_file: ""            # empty = stderr only
 state_dir: /var/lib/dyna_cyber_agent
-retention_days: 14      # snapshots older than this are pruned
+retention_days: 14      # run records older than this are pruned; the database keeps only the newest state of each collector, so it does not grow with time
 rules_dir: /etc/dyna_cyber_agent/rules   # copy rules/default/*.yaml here (or point at the repo copy)
 
 baseline:
@@ -16,7 +16,10 @@ llm:
   url: http://127.0.0.1:8080
   timeout: 300            # seconds per request
   temperature: 0.2
-  max_tokens: 4096
+  max_tokens: 6144
+  slow_tokens_per_second: 5
+  synthesis_max_tokens: 3000   # room for the AI report in each mail; raise it if the log says "model reply truncated"
+  synthesis_timeout: 300       # seconds for that report
   context_tokens: 32768   # must not exceed llama-server -c (check with --llm-ping)
   max_findings_per_call: 8
   batch_window: 30s       # group related new findings into one call
@@ -36,8 +39,15 @@ vuln:
   # nvd_api_key_file: /etc/dyna_cyber_agent/nvd.key
   min_cvss: 7.0
   new_within_days: 14
+  kev_product_days: 45     # actively exploited CVEs (CISA KEV) added this recently are matched by product name when no advisory can say (0 = off)
+  max_listed: 1000         # at most this many CVEs listed (= findings) per machine and run; the rest is counted. 50-5000
   epss: true               # EPSS exploitation-probability scores (daily file from FIRST.org, ~3 MB)
   exposure: true           # rank by reach: is the vulnerable package listening on the network / running? (needs `packages`, `network`, `processes`)
+
+# Offline IP databases for the attack map, downloaded with --geo-update (nothing is ever sent anywhere to look an address up).
+# geo:
+#   db_path: /var/lib/dyna_cyber_agent/geo.db       # positions (DB-IP "IP to City Lite")
+#   asn_db_path: /var/lib/dyna_cyber_agent/asn.db   # who owns the network of an address (DB-IP "IP to ASN Lite")
 
 # Analysis that goes beyond one rule on one observation. Every part can be switched off on its own (see USAGE.md section 16).
 analysis:
@@ -55,6 +65,7 @@ analysis:
   logs:
     templates: true        # learn the shape of every log message no parser understands; new shapes are findings
     max_new_per_cycle: 25
+    services: true         # also read the logs of mail (dovecot, postfix), databases (MySQL/MariaDB, PostgreSQL, Redis, MongoDB) and DNS servers, when they exist: only new bytes, capped, no probing (USAGE §16.16)
   outbound:
     beaconing: true        # steady connections to the same outside address
     new_countries: true    # outbound connections to a country never seen before (needs the geo database: --geo-update)
@@ -66,7 +77,7 @@ analysis:
 
 # Public IP blocklists (botnet C2, hijacked networks, known attackers) downloaded to THIS machine and matched locally.
 # Nothing about your machines is ever sent. `lists:` replaces the built-in set (feodo, spamhaus_drop, firehol_level1,
-# et_compromised, blocklist_de_ssh); check each list's terms of use before relying on it.
+# et_compromised, blocklist_de_ssh/mail/web, sslbl_botnet_c2, cins_badguys, ipsum_level3, greensnow, binarydefense); check each list's terms of use before relying on it.
 threat_intel:
   enabled: true
   refresh_every: 12h
@@ -102,6 +113,7 @@ web:
   listen: 127.0.0.1
   port: 8484
   # token_file: /etc/dyna_cyber_agent/web.token
+  # session_hours: 12        # how long a login with user + password lasts (users are created at http://127.0.0.1:8484/admin with the token)
 
 targets:
   # The machine the agent runs on.
@@ -118,13 +130,16 @@ targets:
     user: audit-ro
     key: /etc/dyna_cyber_agent/keys/web01             # private key of the agent (chmod 600)
     known_hosts: /etc/dyna_cyber_agent/known_hosts    # host keys are ALWAYS verified: add them beforehand
-    # all = processes, network, users, logs, persistence, system, files, integrity, packages, vulns, peers, crossview, netflow
-    collectors: [processes, network, users, logs, persistence, system, crossview, netflow, packages, vulns]
+    # all = processes, network, users, logs, persistence, system, files, integrity, packages, vulns, peers, containers, hardening, correlation, crossview, netflow, dns   (mailhdr only with mail_dirs)
+    collectors: [processes, network, users, logs, persistence, system, crossview, netflow, packages, vulns, correlation, hardening, containers]
     # group: web              # machines with the same group are compared with each other (3 or more needed): what exists on ONE of them is reported
     interval: { processes: 30s, network: 15s }
     # logs are autodetected; override or extend them if needed ("web:" / "auth:" / "kernel:" force the type)
     log_paths: ["auth:/var/log/auth.log", "web:/var/log/nginx/*.log"]
     # log_backfill_kb: 256      # also read the last 256 KiB of each log the first time it is seen
+    # Mail server: log prefixes mail: dns: mysql: postgres: redis: mongodb: force the type of a log that is not autodetected.
+    # mail_dirs: ["/var/vmail/*/*/Maildir/new"]   # opt-in: analyse the HEADERS (never subject or body) of new messages: spoofed or look-alike senders
+    # mail_domains: [example.com]                  # the domains this mail server handles (needed for the spoofing / look-alike checks)
 
   # Hardened setup: gate script installed on the target and run through sudo, so that the key can do
   # nothing but the read-only requests of the gate, with the privileges needed to see every process.

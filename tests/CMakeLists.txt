@@ -18,6 +18,12 @@ add_executable(agent_tests
   test_feed_sync.cpp
   test_vuln_matcher.cpp
   test_vuln_integration.cpp
+  test_vuln_coverage.cpp
+  test_vuln_kevproduct.cpp
+  test_correlation.cpp
+  test_services.cpp
+  test_containers.cpp
+  test_hardening.cpp
   test_web.cpp
   test_geo.cpp
   test_explain.cpp
@@ -31,6 +37,7 @@ add_executable(agent_tests
   test_accept.cpp
   test_ask.cpp
   test_settings.cpp
+  test_users.cpp
 )
 target_link_libraries(agent_tests PRIVATE agent_core Catch2::Catch2)
 add_test(NAME agent_tests COMMAND agent_tests)

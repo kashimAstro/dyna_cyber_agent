@@ -147,6 +147,24 @@
     tags_any: [kev]
     where:
       - {field: confidence, op: equals, value: low}
+      - not: {field: source, op: equals, value: kev-product}
+
+- id: VULN-012
+  title: Actively exploited vulnerability in a product you have installed (version not confirmed)
+  severity: medium
+  mitre: [T1190, T1068]
+  description: >
+    The CISA Known Exploited Vulnerabilities catalog added a CVE for a product whose name matches an installed package,
+    and no distribution advisory or NVD data could say whether the installed version is affected. It may well be already
+    patched (the package may have been updated after the catalog entry), but a recently exploited flaw in software you
+    run is worth five minutes: the evidence says how the version was checked.
+  remediation: >
+    Read the package changelog (apt changelog PACKAGE) or the distribution's security tracker for this CVE, and check the
+    package was updated after the catalog date. If the fix is missing, update or apply the vendor mitigation now; if the
+    service is exposed to the network, restrict access meanwhile.
+  match:
+    type: vuln.match
+    tags_any: [kev_product_match]
 
 - id: VULN-011
   title: Possibly vulnerable (upstream version match)
@@ -162,3 +180,55 @@
       - {field: confidence, op: equals, value: low}
       - {field: kev, op: equals, value: false}
       - {field: cvss, op: gte, value: 7.0}
+
+# Blind spots: these do not describe a vulnerability, they say when "no vulnerabilities" can not be trusted.
+- id: VULN-020
+  title: Vulnerability data is out of date
+  severity: medium
+  mitre: [T1190]
+  description: >
+    A vulnerability feed (CISA KEV, NVD or EPSS) has not been updated for longer than it should, or its first download
+    never completed. Newly exploited vulnerabilities and new scores are missing, so an empty or short vulnerability list
+    is not reliable.
+  remediation: >
+    Run `dyna_cyber_agent --vuln-status` and `--vuln-sync all` by hand to see the error; check internet access from the
+    hub, the NVD API key file and the log lines "vulnerability feed".
+  match:
+    type: vuln.coverage
+    tags_any: [feed_stale]
+
+- id: VULN-021
+  title: Distribution advisories could not be queried
+  severity: low
+  mitre: [T1190]
+  description: >
+    The OSV query failed on the last run, so the list comes from the cache (or from NVD upstream versions) and recent advisories may be missing.
+  remediation: Check internet access to api.osv.dev from the hub; the finding closes by itself on the next successful run.
+  match:
+    type: vuln.coverage
+    tags_any: [osv_failed]
+
+- id: VULN-022
+  title: Operating system not covered by distribution advisories
+  severity: low
+  mitre: [T1190]
+  description: >
+    OSV has no advisories for this operating system release (a very new, very old or unsupported one). The agent can only
+    compare upstream versions with NVD data: it reports fixes that the distribution has already backported and misses
+    advisories that exist only in the distribution's tracker.
+  remediation: Check the distribution's own security tracker for this machine, and consider setting vuln.cpe_match to always.
+  match:
+    type: vuln.coverage
+    tags_any: [os_uncovered]
+
+- id: VULN-023
+  title: Vulnerabilities are not being checked on this machine
+  severity: medium
+  mitre: [T1190]
+  description: >
+    The operating system is not covered by OSV and vuln.cpe_match is "never", so no vulnerability matching ran: an empty
+    list here means nothing.
+  remediation: Set vuln.cpe_match to auto or always, or use a distribution covered by OSV.
+  match:
+    type: vuln.coverage
+    tags_any: [no_matching]

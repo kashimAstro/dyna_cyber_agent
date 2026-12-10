@@ -1,0 +1,61 @@
+# Weak configuration rules (collector `hardening`): permissions of the files whose exposure is a vulnerability by
+# itself, and expiry of TLS certificates. Only violations are reported; each finding closes by itself when fixed.
+
+- id: HARD-001
+  title: Sensitive system file readable or writable by too many users
+  severity: high
+  mitre: [T1003.008, T1222]
+  description: >
+    A file that holds credentials or decides who is root (/etc/shadow, /etc/sudoers, /etc/passwd, /etc/ssh/sshd_config,
+    root's home and SSH directory...) has permissions that let ordinary users read or change it. The evidence shows the
+    mode found, the bits that must not be set and why this file matters.
+  remediation: >
+    Restore the mode a normal installation sets (shadow 0640, sudoers 0440, passwd 0644, SSH host keys 0600,
+    /root 0700) and look for what changed it: a package never does this.
+  match:
+    type: file.permission
+    tags_any: [perm_too_open]
+
+- id: HARD-002
+  title: Sensitive system file not owned by root
+  severity: high
+  mitre: [T1222]
+  description: A file that holds credentials or decides who is root is owned by a user other than root, who can therefore change its permissions and content.
+  remediation: Restore the owner (chown root) and find out how it changed.
+  match:
+    type: file.permission
+    tags_any: [not_owned_by_root]
+
+- id: HARD-010
+  title: TLS certificate has expired
+  severity: high
+  mitre: [T1557]
+  description: A TLS certificate found on the machine is past its expiry date. Services using it show security errors to every client, and users learn to click through them.
+  remediation: Renew it (certbot renew, or the CA's procedure) and check why automatic renewal did not run.
+  match:
+    type: tls.cert
+    tags_any: [cert_expired]
+
+- id: HARD-011
+  title: TLS certificate expires soon
+  severity: medium
+  mitre: [T1557]
+  description: A TLS certificate found on the machine expires within 30 days. Automatic renewal normally replaces it well before this.
+  remediation: Check that renewal works (certbot renew --dry-run, the timer, the web server reload) before it becomes an outage.
+  match:
+    type: tls.cert
+    tags_any: [cert_expiring]
+    where:
+      - {field: days_left, op: lte, value: 14}
+
+- id: HARD-012
+  title: TLS certificate expires within a month
+  severity: low
+  mitre: [T1557]
+  description: A TLS certificate found on the machine expires within 30 days; renewal is usually automatic at about 30 days, so this is a reminder.
+  remediation: Confirm the renewal runs; nothing to do if it does.
+  match:
+    type: tls.cert
+    tags_any: [cert_expiring]
+    where:
+      - {field: days_left, op: gt, value: 14}

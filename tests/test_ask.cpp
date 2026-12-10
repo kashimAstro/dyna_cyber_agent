@@ -1,7 +1,9 @@
 #include <catch2/catch.hpp>
 
-#include <ctime>
 #include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <unistd.h>
 
 #include "app/ask.h"
 #include "llm/ask.h"
@@ -190,4 +192,56 @@ TEST_CASE("ask: prompt keeps data and question apart, and the reply is cleaned")
   REQUIRE(a.value().finding_ids == std::vector<int64_t>{7});                          // invented and repeated ids are dropped
   REQUIRE_FALSE(parseAskAnswer(R"({"answer":"","finding_ids":[],"data_gaps":""})", {}).ok());
   REQUIRE_FALSE(parseAskAnswer("not json", {}).ok());
+}
+
+TEST_CASE("ask: an attack source comes with what it asked for, cleaned, so the model can explain a 4xx") {
+  const Clock c;
+  auto st = Store::open(":memory:");
+  Store& s = *st.value();
+  Store::SourceDelta d;
+  d.ip = "200.138.46.111";
+  d.web_4xx = 1;
+  d.web_json = R"([{"status":404,"method":"GET","path":"/wp-login.php?...","ua":"curl/8.5.0","categories":"","count":1}])";
+  REQUIRE(s.recordSources("web01", {d}, c.at(22)).ok());
+  AskWindow w;
+  w.from = c.at(20);
+  w.to = c.now;
+  const auto ctx = gatherAskContext(s, {"web01"}, {"web01"}, w);
+  REQUIRE(ctx.facts["attack_sources_top"].size() == 1);
+  const auto& src = ctx.facts["attack_sources_top"][0];
+  REQUIRE(src["web_4xx"] == 1);
+  REQUIRE(src["web_requests"].size() == 1);
+  REQUIRE(src["web_requests"][0]["status"] == 404);
+  REQUIRE(src["web_requests"][0]["request"] == "GET /wp-login.php?...");
+  REQUIRE(src["web_requests"][0]["user_agent"] == "curl/8.5.0");
+}
+
+TEST_CASE("ask: the network owner of an attack source is a hint for the model, marked as such") {
+  const Clock c;
+  auto st = Store::open(":memory:");
+  Store& s = *st.value();
+  Store::SourceDelta d;
+  d.ip = "200.138.46.111";
+  d.web_4xx = 1;
+  REQUIRE(s.recordSources("web01", {d}, c.at(22)).ok());
+  const std::string csv = "/tmp/dyna_cyber_agent_test_ask_asn_" + std::to_string(::getpid()) + ".csv", db = csv + ".db";
+  {
+    std::ofstream f(csv);
+    for (int i = 0; i < 1500; ++i) f << "20." << i / 256 << "." << i % 256 << ".0,20." << i / 256 << "." << i % 256 << ".255," << 64000 + i << ",Carrier\n";
+    f << "200.138.46.0,200.138.46.255,64500,\"Example <b>Hosting</b> Ltda\"\n";
+  }
+  REQUIRE(AsnDb::importCsv(db, csv, "test", std::chrono::seconds(1)).ok());
+  auto asn = AsnDb::open(db);
+  REQUIRE(asn.ok());
+  AskWindow w;
+  w.from = c.at(20);
+  w.to = c.now;
+  const auto ctx = gatherAskContext(s, {"web01"}, {"web01"}, w, false, asn.value().get());
+  const auto& src = ctx.facts["attack_sources_top"][0];
+  REQUIRE(src["network_owner"].get<std::string>().find("AS64500 ") == 0);
+  REQUIRE(src["network_is_probably_hosting"] == true);
+  const auto bare = gatherAskContext(s, {"web01"}, {"web01"}, w);  // no database: the keys are absent, nothing is invented
+  REQUIRE_FALSE(bare.facts["attack_sources_top"][0].contains("network_owner"));
+  std::remove(csv.c_str());
+  std::remove(db.c_str());
 }

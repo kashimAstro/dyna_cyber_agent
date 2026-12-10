@@ -12,10 +12,13 @@ struct LlmConfig {
   bool enabled = true;
   std::string url = "http://127.0.0.1:8080";  // llama-server base URL
   std::chrono::seconds timeout{300};          // a Q8 model on modest hardware can be slow
+  int slow_tokens_per_second = 5;             // the slowest generation speed to wait for: a request gets at least max_tokens / this + 60 s
   std::string model;                          // optional, llama-server serves whatever it loaded
   std::string api_key_file;                   // optional, for `llama-server --api-key`
   double temperature = 0.2;                   // low: this is analysis, not creative writing
-  int max_tokens = 4096;
+  int max_tokens = 6144;                      // the schema bounds the reply; batches are sized so its worst case fits here
+  int synthesis_max_tokens = 3000;            // the one report per mail: longer than an assessment, models that think aloud need room
+  std::chrono::seconds synthesis_timeout{300};
   int context_tokens = 32768;                 // must not exceed llama-server's `-c`
   int max_findings_per_call = 8;
   std::chrono::seconds batch_window{30};      // wait this long to group related new findings
@@ -68,6 +71,9 @@ struct VulnConfig {
   std::string nvd_api_key_file;                     // optional: raises the NVD rate limit tenfold
   double min_cvss = 7.0;                            // matches below this score are counted, not listed
   int new_within_days = 14;                         // "recent": published / added to KEV within this window
+  size_t max_listed = 1000;                         // listed (= one finding each) per machine and run; the rest is counted (--vuln-check shows the totals)
+  int kev_product_days = 45;                        // actively exploited CVEs added to KEV this recently are matched to installed software by product name when no
+                                                    // advisory can confirm or rule them out (0 = never); with OSV working only the last 14 days count
   std::string kev_url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
   std::string nvd_url = "https://services.nvd.nist.gov/rest/json/cves/2.0";
   std::string cwe_url = "https://cwe-api.mitre.org/api/v1";
@@ -82,11 +88,13 @@ struct WebConfig {
   std::string listen = "127.0.0.1";  // address to bind; anything but loopback is clear text: put a TLS proxy in front
   int port = 8484;
   std::string token_file;            // default: <state_dir>/web.token (generated on first start, mode 0600)
+  int session_hours = 12;            // how long a console login (user + password) stays valid
 };
 
 // Offline IP geolocation for the attack map (DB-IP "IP to City Lite", downloaded with --geo-update).
 struct GeoConfig {
-  std::string db_path;  // default: <state_dir>/geo.db
+  std::string db_path;      // default: <state_dir>/geo.db
+  std::string asn_db_path;  // default: <state_dir>/asn.db (DB-IP "IP to ASN Lite": who owns the network an address belongs to)
 };
 
 // Analysis that goes beyond one rule on one observation. Each part can be switched off on its own.
@@ -101,6 +109,7 @@ struct AnalysisConfig {
   double peer_min_share = 0.8;                       // share of the other members that must lack the item
   bool log_templates = true;                         // learn the shape of every log message, report shapes never seen before
   size_t log_templates_per_cycle = 25;
+  bool log_services = true;                          // read the logs of mail (dovecot, postfix), databases and DNS servers when they exist
   bool beaconing = true;                             // periodic connections to the same outside address
   bool outbound_countries = true;                    // outbound connections to a country never seen before
   bool traffic_spikes = true;                        // outbound traffic far above the interface's normal
@@ -141,7 +150,9 @@ struct TargetConfig {
   SshConfig ssh;
   std::string group;                    // targets with the same group are compared with each other (peer analysis)
   std::vector<std::string> collectors;  // empty = all
-  std::vector<std::string> log_paths;  // empty = autodetect; "auth:|web:|kernel:|syslog:" prefix forces the type, last component may use * and ?
+  std::vector<std::string> log_paths;  // empty = autodetect; "auth:|web:|kernel:|syslog:|mail:|dns:|mysql:|postgres:|redis:|mongodb:" prefix forces the type, last component may use * and ?
+  std::vector<std::string> mail_dirs;     // Maildir directories for the mailhdr collector (empty = off)
+  std::vector<std::string> mail_domains;  // domains the mail server handles
   int log_backfill_kb = 0;             // first time a log is seen, also read this much of its end (0 = start at the end)
   std::map<std::string, std::chrono::seconds> intervals;
 };

@@ -73,9 +73,14 @@ SynthesisInput makeSynthesisInput(const Report& r, const std::vector<std::string
 
 Notifier::Synthesizer makeSynthesizer(Reasoner& reasoner, Store& store) {
   return [&reasoner, &store](const Report& r) -> std::optional<Synthesis> {
-    if (!reasoner.available()) return std::nullopt;
+    if (!reasoner.available()) {
+      spdlog::warn("AI report skipped, the mail goes out without it: the LLM is paused after repeated failures (see the earlier LLM errors in this log)");
+      return std::nullopt;
+    }
     std::vector<std::string> previous;
-    if (auto prev = store.recentSummaries(nowTs() - kLookback, kPreviousMails)) {
+    // past mails speak about every machine: an account limited to some of them must not get them in the AI input
+    if (r.scoped) {}
+    else if (auto prev = store.recentSummaries(nowTs() - kLookback, kPreviousMails)) {
       for (const auto& [ts, text] : prev.value()) previous.push_back(report::fmtDate(ts) + ": " + text);
     }
     auto s = reasoner.synthesize(makeSynthesisInput(r, previous));

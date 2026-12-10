@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="@LANG@">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>dyna_cyber_agent - utenti</title>
+<style>
+:root{--bg:#f3f5f9;--panel:#fff;--panel2:#f8fafc;--line:#e3e8ef;--txt:#111827;--mut:#667085;--acc:#4f46e5;--accfg:#fff;--s4:#b42318;--ok:#067647;--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08)}
+:root[data-theme=dark]{--bg:#0b1020;--panel:#141b2e;--panel2:#10172a;--line:#26304a;--txt:#e6eaf3;--mut:#9aa6c0;--acc:#8b87ff;--accfg:#0b1020;--s4:#ff7a70;--ok:#4ade80;--shadow:none}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b1020;--panel:#141b2e;--panel2:#10172a;--line:#26304a;--txt:#e6eaf3;--mut:#9aa6c0;--acc:#8b87ff;--accfg:#0b1020;--s4:#ff7a70;--ok:#4ade80;--shadow:none}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+button,input,select{font:inherit;color:inherit}
+main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}
+h3{font-size:13px;margin:0 0 10px;color:var(--mut);text-transform:uppercase;letter-spacing:.6px}
+.sub{color:var(--mut);margin:0 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:var(--shadow);margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:10px}
+label.f{display:block;font-size:12.5px;color:var(--mut)}
+input[type=text],input[type=password],select{width:100%;margin-top:3px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.btn{background:var(--acc);color:var(--accfg);border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer}
+.btn.sec{background:var(--panel2);color:var(--txt);border:1px solid var(--line)}
+.btn.red{background:var(--s4);color:#fff}
+.btn[disabled]{opacity:.5;cursor:default}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:r 1s linear infinite;vertical-align:-2px;margin-right:6px;opacity:.8}
+@keyframes r{to{transform:rotate(360deg)}}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+.scroll{overflow-x:auto}
+.chip{display:inline-block;padding:1px 8px;border-radius:6px;font-size:12px;background:var(--panel2);border:1px solid var(--line);color:var(--mut);margin:2px 4px 2px 0}
+.pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--line)}
+.pill.on{color:var(--ok);border-color:var(--ok)}.pill.off{color:var(--s4);border-color:var(--s4)}
+.err{color:var(--s4);margin:8px 0}
+.mut{color:var(--mut)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+.machines{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:6px}
+.machines label{font-size:14px;color:var(--txt);display:flex;gap:6px;align-items:center}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--txt);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;max-width:calc(100vw - 32px)}
+.hide{display:none}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+"use strict";
+const LANG=document.documentElement.lang==="en"?"en":"it";
+const EN={
+"Utenti della console":"Console users",
+"Solo l'amministratore (web.token) puo' creare, cambiare e togliere gli accessi. Ogni utente entra nella console con nome e password e vede solo le macchine che scegli qui.":"Only the administrator (web.token) can create, change and remove logins. Each user signs in to the console with a name and a password and sees only the machines you choose here.",
+"Token dell'amministratore (web.token)":"Administrator token (web.token)",
+"Entra":"Sign in","Accesso in corso...":"Signing in...","Esci":"Sign out","Token errato":"Wrong token",
+"Utenti":"Users","Nome":"Name","Ruolo":"Role","Macchine":"Machines","Stato":"Status","Ultimo accesso":"Last login",
+"Nessun utente: solo il web.token puo' entrare nella console.":"No users yet: only the web.token can open the console.",
+"Sola lettura":"Read only","Operatore":"Operator",
+"Vede tutto cio' che e' nel suo ambito, non puo' cambiare nulla.":"Sees everything in its scope and cannot change anything.",
+"Come sola lettura, e inoltre accetta finding come normali, li riapre e usa l'analisi AI e le domande.":"Like read only, and also accepts findings as normal, reopens them and uses the AI analysis and questions.",
+"tutte":"all","attivo":"active","disattivato":"disabled","mai":"never",
+"Nuovo utente":"New user","Password":"Password","Genera":"Generate","Mostra":"Show","Nascondi":"Hide",
+"Almeno 10 caratteri. La password non si puo' rileggere piu': annotala o comunicala all'utente.":"At least 10 characters. A password cannot be read back: note it or give it to the user.",
+"Tutte le macchine":"All machines","Solo queste":"Only these",
+"Crea utente":"Create user","Salva":"Save","Annulla":"Cancel","Modifica":"Edit","Elimina":"Delete",
+"Disattiva":"Disable","Riattiva":"Enable","Nuova password (vuoto = invariata)":"New password (empty = unchanged)",
+"Eliminare l'utente? Le sue sessioni aperte terminano subito.":"Delete the user? Its open sessions end at once.",
+"Utente creato":"User created","Utente aggiornato":"User updated","Utente eliminato":"User deleted",
+"Scegli almeno una macchina":"Choose at least one machine",
+"Un utente con ambito limitato non vede gli incidenti che toccano anche altre macchine, ne' lo storico delle mail, le impostazioni e i report.":"A user with a limited scope does not see incidents that also touch other machines, nor the mail history, the settings or the reports.",
+"Torna alla console":"Back to the console",
+"Modifica utente: ":"Edit user: ","Ruolo e ambito valgono subito, anche per chi e' gia' collegato.":"Role and scope apply at once, also to people already signed in."
+};
+const T=s=>LANG==="en"&&EN[s]||s;
+function h(tag,attrs,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs||{})){if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else if(v===true)e.setAttribute(k,"");else if(v!==false&&v!=null)e.setAttribute(k,v);}
+  for(const c of kids.flat()){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)));}return e;}
+let token="";try{token=sessionStorage.getItem("admtok")||sessionStorage.getItem("tk")||"";}catch(e){}
+async function api(path,body){
+  const r=await fetch(path,{method:body?"POST":"GET",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401||r.status===403){token="";try{sessionStorage.removeItem("admtok");}catch(e){}throw new Error("401");}
+  if(!r.ok)throw new Error(j.error||("HTTP "+r.status));
+  return j;
+}
+function toast(m){const t=h("div",{class:"toast",role:"status"},m);document.body.append(t);setTimeout(()=>t.remove(),3500);}
+const ROLE={viewer:T("Sola lettura"),operator:T("Operatore")};
+const when=ts=>ts?new Date(ts*1000).toLocaleString(LANG==="en"?"en-GB":"it-IT"):T("mai");
+const app=document.getElementById("app");
+
+function loginView(msg){
+  const inp=h("input",{type:"password",autocomplete:"off",placeholder:"web.token"});
+  let btn=null;
+  const go=async()=>{if(btn.disabled)return;token=inp.value.trim();btn.disabled=true;btn.replaceChildren(h("span",{class:"spin"}),T("Accesso in corso..."));try{await api("/api/admin/users");try{sessionStorage.setItem("admtok",token);}catch(e){}main();}catch(e){loginView(T("Token errato"));}};
+  inp.addEventListener("keydown",e=>{if(e.key==="Enter")go();});
+  app.replaceChildren(h("h1",null,T("Utenti della console")),h("p",{class:"sub"},T("Solo l'amministratore (web.token) puo' creare, cambiare e togliere gli accessi. Ogni utente entra nella console con nome e password e vede solo le macchine che scegli qui.")),
+    h("div",{class:"card"},h("label",{class:"f"},T("Token dell'amministratore (web.token)"),inp),msg?h("div",{class:"err"},msg):null,h("div",{class:"row",style:"margin-top:10px"},btn=h("button",{class:"btn",onclick:go},T("Entra")))));
+  inp.focus();
+}
+
+function scopeEditor(machines,state){
+  // state: {all:boolean, sel:Set}
+  const box=h("div",{class:"machines"});
+  const draw=()=>{box.replaceChildren(...machines.map(m=>h("label",null,h("input",{type:"checkbox",checked:state.sel.has(m),disabled:state.all,onchange:e=>{e.target.checked?state.sel.add(m):state.sel.delete(m);}}),m)));};
+  const radio=(all,label)=>h("label",{style:"display:flex;gap:6px;align-items:center"},h("input",{type:"radio",name:"sc"+state.id,checked:state.all===all,onchange:()=>{state.all=all;draw();}}),label);
+  draw();
+  return h("div",null,h("div",{class:"row"},radio(true,T("Tutte le macchine")),radio(false,T("Solo queste"))),box);
+}
+function roleSelect(value){return h("select",null,["viewer","operator"].map(r=>h("option",{value:r,selected:r===value},ROLE[r])));}
+function genPassword(){const a="abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";const b=new Uint32Array(18);crypto.getRandomValues(b);return Array.from(b,x=>a[x%a.length]).join("");}
+function pwField(){
+  const inp=h("input",{type:"password",autocomplete:"new-password"});
+  const show=h("button",{class:"btn sec",type:"button",onclick:()=>{const s=inp.type==="password";inp.type=s?"text":"password";show.textContent=s?T("Nascondi"):T("Mostra");}},T("Mostra"));
+  const gen=h("button",{class:"btn sec",type:"button",onclick:()=>{inp.value=genPassword();inp.type="text";show.textContent=T("Nascondi");}},T("Genera"));
+  return {inp,node:h("div",null,inp,h("div",{class:"row",style:"margin-top:6px"},gen,show))};
+}
+
+let editing=null;
+async function main(){
+  let data;try{data=await api("/api/admin/users");}catch(e){return loginView("");}
+  const machines=data.machines;
+  const rows=data.items.map(u=>h("tr",null,
+    h("td",{class:"mono"},u.name),h("td",null,ROLE[u.role]||u.role),
+    h("td",null,u.all_machines?h("span",{class:"chip"},T("tutte")):u.machines.map(m=>h("span",{class:"chip"},m))),
+    h("td",null,h("span",{class:"pill "+(u.disabled?"off":"on")},u.disabled?T("disattivato"):T("attivo"))),
+    h("td",{class:"mut"},when(u.last_login)),
+    h("td",null,h("div",{class:"row"},
+      h("button",{class:"btn sec",onclick:()=>{editing=u.name;main();}},T("Modifica")),
+      h("button",{class:"btn sec",onclick:async()=>{try{await api("/api/admin/users/update",{name:u.name,disabled:!u.disabled});toast(T("Utente aggiornato"));main();}catch(e){alert(e.message);}}},u.disabled?T("Riattiva"):T("Disattiva")),
+      h("button",{class:"btn red",onclick:async()=>{if(!confirm(T("Eliminare l'utente? Le sue sessioni aperte terminano subito.")))return;try{await api("/api/admin/users/delete",{name:u.name});toast(T("Utente eliminato"));main();}catch(e){alert(e.message);}}},T("Elimina"))))));
+  const list=h("div",{class:"card"},h("h3",null,T("Utenti")),data.items.length?h("div",{class:"scroll"},h("table",null,h("thead",null,h("tr",null,[T("Nome"),T("Ruolo"),T("Macchine"),T("Stato"),T("Ultimo accesso"),""].map(x=>h("th",null,x)))),h("tbody",null,rows))):h("p",{class:"mut"},T("Nessun utente: solo il web.token puo' entrare nella console.")));
+
+  // new user
+  const name=h("input",{type:"text",autocomplete:"off",maxlength:"32",placeholder:"mario"});
+  const pw=pwField(),role=roleSelect("viewer"),st={id:"n",all:true,sel:new Set()};
+  const err=h("div");
+  const create=async()=>{
+    err.replaceChildren();
+    if(!st.all&&!st.sel.size){err.append(h("div",{class:"err"},T("Scegli almeno una macchina")));return;}
+    try{await api("/api/admin/users",{name:name.value.trim().toLowerCase(),password:pw.inp.value,role:role.value,all_machines:st.all,machines:[...st.sel]});toast(T("Utente creato"));main();}
+    catch(e){if(e.message!=="401")err.append(h("div",{class:"err"},e.message));}
+  };
+  const form=h("div",{class:"card"},h("h3",null,T("Nuovo utente")),
+    h("div",{class:"grid"},h("label",{class:"f"},T("Nome"),name),h("label",{class:"f"},T("Password"),pw.node),h("label",{class:"f"},T("Ruolo"),role)),
+    h("p",{class:"mut",style:"margin:8px 0 2px"},h("b",null,T("Sola lettura")+": "),T("Vede tutto cio' che e' nel suo ambito, non puo' cambiare nulla.")),
+    h("p",{class:"mut",style:"margin:0 0 8px"},h("b",null,T("Operatore")+": "),T("Come sola lettura, e inoltre accetta finding come normali, li riapre e usa l'analisi AI e le domande.")),
+    h("div",{class:"f mut",style:"margin-bottom:6px"},T("Macchine")),scopeEditor(machines,st),
+    h("p",{class:"mut",style:"margin:10px 0 4px"},T("Almeno 10 caratteri. La password non si puo' rileggere piu': annotala o comunicala all'utente.")),
+    err,h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn",onclick:create},T("Crea utente"))));
+
+  // edit card
+  let edit=null;
+  const cur=editing&&data.items.find(u=>u.name===editing);
+  if(cur){
+    const r2=roleSelect(cur.role),st2={id:"e",all:cur.all_machines,sel:new Set(cur.machines)},pw2=pwField(),err2=h("div");
+    const save=async()=>{
+      err2.replaceChildren();
+      if(!st2.all&&!st2.sel.size){err2.append(h("div",{class:"err"},T("Scegli almeno una macchina")));return;}
+      const body={name:cur.name,role:r2.value,all_machines:st2.all,machines:[...st2.sel]};
+      if(pw2.inp.value)body.password=pw2.inp.value;
+      try{await api("/api/admin/users/update",body);editing=null;toast(T("Utente aggiornato"));main();}catch(e){if(e.message!=="401")err2.append(h("div",{class:"err"},e.message));}
+    };
+    edit=h("div",{class:"card"},h("h3",null,T("Modifica utente: ")+cur.name),
+      h("div",{class:"grid"},h("label",{class:"f"},T("Ruolo"),r2),h("label",{class:"f"},T("Nuova password (vuoto = invariata)"),pw2.node)),
+      h("div",{class:"f mut",style:"margin:10px 0 6px"},T("Macchine")),scopeEditor(machines,st2),
+      h("p",{class:"mut",style:"margin:10px 0 4px"},T("Ruolo e ambito valgono subito, anche per chi e' gia' collegato.")),err2,
+      h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn",onclick:save},T("Salva")),h("button",{class:"btn sec",onclick:()=>{editing=null;main();}},T("Annulla"))));
+  }
+  app.replaceChildren(
+    h("div",{class:"row",style:"justify-content:space-between"},h("h1",null,T("Utenti della console")),h("div",{class:"row"},h("a",{href:"/",class:"mut"},T("Torna alla console")),h("button",{class:"btn sec",onclick:()=>{token="";try{sessionStorage.removeItem("admtok");}catch(e){}loginView("");}},T("Esci")))),
+    h("p",{class:"sub"},T("Un utente con ambito limitato non vede gli incidenti che toccano anche altre macchine, ne' lo storico delle mail, le impostazioni e i report.")),
+    ...[edit,list,form].filter(Boolean));
+}
+if(token)main();else loginView("");
+</script>
+</body>
+</html>

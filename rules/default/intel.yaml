@@ -43,3 +43,43 @@
   match:
     type: log.auth.login
     tags_all: [ti_malicious]
+
+- id: TI-010
+  title: Machine contacted by an address on a public threat list
+  severity: medium
+  mitre: [T1595, T1190]
+  description: >
+    An address that public blocklists associate with attackers, scanners, compromised machines or botnets sent
+    requests to this machine (the evidence lists which services it touched and how many requests failed). Reported
+    every time, even for a single request, because a listed address has no legitimate reason to be here.
+  remediation: >
+    Look at the services it touched in the evidence and at the other findings that name the same address. Block it at
+    the firewall if it keeps coming; check that the services it reached are meant to be public.
+  match:
+    type: log.ti_contact
+    tags_any: [ti_malicious, ti_known_attacker]
+
+- id: TI-011
+  title: Address on a threat list obtained a successful login or session
+  severity: high
+  mitre: [T1078]
+  description: >
+    A listed address had successful logins (ssh, mail or database) on this machine, not only failed attempts.
+  remediation: >
+    Treat the accounts it used as compromised: end sessions, change credentials and keys, review what they did.
+  match:
+    type: log.ti_contact
+    tags_any: [ti_malicious, ti_known_attacker]
+    where:
+      - {field: services.ssh.ok, op: gt, value: 0}
+
+- id: TI-012
+  title: Botnet command-and-control address contacted this machine
+  severity: high
+  mitre: [T1071, T1595]
+  description: >
+    An address listed as a botnet command-and-control server sent requests to this machine.
+  remediation: Block the address and check whether the machine already talks to it (see the connection findings).
+  match:
+    type: log.ti_contact
+    tags_all: [ti_c2]

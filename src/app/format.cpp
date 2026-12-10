@@ -40,6 +40,27 @@ std::string brief(const Observation& o) {
     ss << str("category") << " from " << str("src_ip") << " x" << d.value("count", 0) << ": " << str("sample_uri");
   } else if (o.type == "log.web.scan") {
     ss << "scan from " << str("src_ip") << ": " << d.value("errors_4xx", 0) << " failed requests";
+  } else if (o.type == "log.web.bruteforce") {
+    ss << "login brute force " << (d.value("scope", std::string()) == "distributed" ? std::to_string(d.value("addresses", 0)) + " addresses" : "from " + str("src_ip")) << " on " << str("path") << ": "
+       << d.value("attempts", 0) << " attempts";
+  } else if (o.type == "log.web.authfail") {
+    ss << "HTTP authentication failures from " << str("src_ip") << ": " << d.value("attempts", 0) << " (" << d.value("wrong_password", 0) << " wrong password, " << d.value("unknown_user", 0) << " unknown account) on " << str("path");
+  } else if (o.type == "log.mail.bruteforce") {
+    ss << str("protocol") << " brute force from " << str("src_ip") << ": " << d.value("failures", 0) << " failures" << (d.contains("success_user") ? " -> SUCCESS as " + str("success_user") : "");
+  } else if (o.type == "log.mail.login") {
+    ss << str("protocol") << " login " << str("user") << " from " << str("src_ip") << " x" << d.value("count", 1);
+  } else if (o.type == "log.mail.abuse") {
+    ss << "mail abuse from " << str("src_ip") << ": " << d.value("rejected", 0) << " rejected";
+  } else if (o.type == "log.mail.authcheck") {
+    ss << str("check") << " " << str("domain") << " " << str("src_ip") << " x" << d.value("count", 0);
+  } else if (o.type == "log.db.bruteforce") {
+    ss << str("engine") << " brute force from " << (str("src_ip").empty() ? "unknown" : str("src_ip")) << ": " << d.value("failures", 0) << " failures";
+  } else if (o.type == "log.db.injection") {
+    ss << str("engine") << " injection hints x" << d.value("statements", 0) << ": " << str("sample");
+  } else if (o.type == "log.db.probe") {
+    ss << str("engine") << " " << str("reason") << " from " << str("src_ip") << " x" << d.value("count", 0);
+  } else if (o.type == "log.dns.anomaly") {
+    ss << "dns " << str("reason") << " x" << d.value("count", 0) << " " << str("sample");
   } else if (o.type == "log.kernel") {
     ss << "kernel " << str("event") << " x" << d.value("count", 1);
   } else if (o.type == "cron.entry") {

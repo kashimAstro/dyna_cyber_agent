@@ -33,7 +33,7 @@ std::function<std::vector<std::string>(int64_t, int64_t)> makeIntelProvider(Vuln
     // what the monitored systems have
     std::vector<Finding> mine;
     if (auto all = store.listFindings("", 100000)) {
-      for (auto& f : all.value()) if (f.collector == "vulns") mine.push_back(std::move(f));
+      for (auto& f : all.value()) if (f.collector == "vulns" && f.obs_type != "vuln.coverage") mine.push_back(std::move(f));
     }
     auto has = [](const Finding& f, const char* tag) { return std::find(f.tags.begin(), f.tags.end(), tag) != f.tags.end(); };
 

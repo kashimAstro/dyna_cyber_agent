@@ -1,6 +1,9 @@
 #include "llm/prompt.h"
 
+#include <algorithm>
+#include <map>
 #include <regex>
+#include <set>
 
 #include "core/util.h"
 
@@ -60,6 +63,74 @@ bool looksLikePromptInjection(const std::string& text) {
 
 size_t estimateTokens(const std::string& s) { return s.size() / 3 + 1; }
 
+// Pessimistic length of the longest reply a schema allows: every string at its maxLength, every array full.
+size_t schemaWorstTokens(const nlohmann::json& s) {
+  const std::string type = s.value("type", std::string());
+  if (type == "string") {
+    if (s.contains("enum") && s["enum"].is_array()) {
+      size_t m = 0;
+      for (const auto& e : s["enum"]) if (e.is_string()) m = std::max(m, e.get<std::string>().size());
+      return m / 3 + 2;
+    }
+    return static_cast<size_t>(s.value("maxLength", 400)) * 2 / 7 + 2;  // 3.5 characters per token
+  }
+  if (type == "integer" || type == "number") return 7;
+  if (type == "array") {
+    const size_t n = static_cast<size_t>(s.value("maxItems", 20));
+    return n * (schemaWorstTokens(s.value("items", nlohmann::json::object())) + 2) + 2;
+  }
+  if (type == "object" && s.contains("properties")) {
+    size_t t = 4;
+    for (const auto& [k, v] : s["properties"].items()) t += k.size() / 3 + 4 + schemaWorstTokens(v);
+    return t;
+  }
+  return 8;
+}
+
+nlohmann::json hostileAddresses(const std::vector<Finding>& findings) {
+  struct Addr {
+    std::string list, category;
+    std::set<std::string> services, rules;
+    std::vector<int64_t> ids;
+  };
+  auto serviceOf = [](const Finding& f, Addr& a) {
+    const std::string& t = f.obs_type;
+    if (t.rfind("log.auth", 0) == 0) a.services.insert("ssh");
+    else if (t.rfind("log.web", 0) == 0) a.services.insert("web");
+    else if (t.rfind("log.mail", 0) == 0 || t == "mail.header") a.services.insert("mail");
+    else if (t.rfind("log.db", 0) == 0) a.services.insert("database");
+    else if (t.rfind("log.dns", 0) == 0) a.services.insert("dns");
+    else if (t == "socket.inet") a.services.insert("outbound_connection");
+    else if (t == "log.ti_contact" && f.evidence.contains("services") && f.evidence["services"].is_object()) {
+      for (const auto& [k, v] : f.evidence["services"].items()) a.services.insert(k);
+    }
+  };
+  std::map<std::string, Addr> by_ip;
+  for (const auto& f : findings) {
+    if (!f.evidence.is_object() || !f.evidence.contains("ti") || !f.evidence["ti"].is_object()) continue;
+    std::string ip;
+    for (const char* k : {"src_ip", "remote_addr", "origin_ip"}) {
+      const std::string v = f.evidence.value(k, std::string());
+      if (!v.empty()) { ip = v; break; }
+    }
+    if (ip.empty()) continue;
+    Addr& a = by_ip[cleanString(ip, 64)];
+    a.list = cleanString(f.evidence["ti"].value("list", std::string()), 40);
+    a.category = cleanString(f.evidence["ti"].value("category", std::string()), 20);
+    serviceOf(f, a);
+    a.rules.insert(f.rule_id);
+    if (a.ids.size() < 8) a.ids.push_back(f.id);
+  }
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& [ip, a] : by_ip) {
+    if (out.size() >= 10) break;
+    out.push_back({{"address", ip}, {"threat_list", a.list}, {"category", a.category}, {"services_touched", a.services}, {"rules", a.rules}, {"finding_ids", a.ids}});
+  }
+  return out;
+}
+
+size_t analysisWorstTokens(size_t findings) { return schemaWorstTokens(analysisSchema(findings)); }
+
 nlohmann::json findingForPrompt(const Finding& f, bool strict) {
   bool injection = false;
   nlohmann::json j = {{"finding_id", f.id},
@@ -87,7 +158,7 @@ nlohmann::json analysisSchema(size_t max_findings) {
   const int64_t n = static_cast<int64_t>(max_findings);
   const nlohmann::json strs = [](int items, int len) {
     return nlohmann::json{{"type", "array"}, {"maxItems", items}, {"items", {{"type", "string"}, {"maxLength", len}}}};
-  }(6, 250);
+  }(5, 180);
   return {
       {"type", "object"},
       {"additionalProperties", false},
@@ -107,21 +178,21 @@ nlohmann::json analysisSchema(size_t max_findings) {
               {"verdict", {{"type", "string"}, {"enum", {"likely_malicious", "suspicious", "likely_benign", "needs_more_data"}}}},
               {"risk", risk},
               {"confidence", {{"type", "integer"}, {"minimum", 0}, {"maximum", 100}}},
-              {"explanation", {{"type", "string"}, {"maxLength", 800}}},
+              {"explanation", {{"type", "string"}, {"maxLength", 600}}},
               {"recommended_actions", strs},
-              {"additional_checks", {{"type", "array"}, {"maxItems", 4}, {"items", {{"type", "string"}, {"maxLength", 200}}}}}}}}}}},
+              {"additional_checks", {{"type", "array"}, {"maxItems", 3}, {"items", {{"type", "string"}, {"maxLength", 150}}}}}}}}}}},
         {"correlations",
          {{"type", "array"},
-          {"maxItems", 4},
+          {"maxItems", 3},
           {"items",
            {{"type", "object"},
             {"additionalProperties", false},
             {"required", {"title", "narrative", "risk", "finding_ids", "mitre"}},
             {"properties",
              {{"title", {{"type", "string"}, {"maxLength", 120}}},
-              {"narrative", {{"type", "string"}, {"maxLength", 800}}},
+              {"narrative", {{"type", "string"}, {"maxLength", 600}}},
               {"risk", risk},
-              {"finding_ids", {{"type", "array"}, {"minItems", 2}, {"maxItems", n}, {"items", {{"type", "integer"}}}}},
+              {"finding_ids", {{"type", "array"}, {"minItems", 2}, {"maxItems", std::min<int64_t>(n, 12)}, {"items", {{"type", "integer"}}}}},
               {"mitre", {{"type", "array"}, {"maxItems", 6}, {"items", {{"type", "string"}, {"maxLength", 12}}}}}}}}}}}}}};
 }
 
@@ -154,6 +225,11 @@ std::string systemPrompt(const std::string& language, const std::string& admin_f
       "rebooting) because it destroys evidence.\n"
       "- correlations: only when two or more findings of this call plausibly belong to one attack chain (initial access, execution, "
       "persistence, privilege escalation, command and control...). Explain the link from the evidence. Otherwise return an empty list.\n"
+      "- 'hostile_addresses' (when present) are addresses that PUBLIC THREAT LISTS name as attackers, scanners, compromised hosts or botnet C2. "
+      "They are facts from independent sources, not guesses: never call such an address benign or noise. When the same address appears in findings "
+      "on different services (ssh, web, mail, database, dns) say it is one actor working across them, name the services it touched and the "
+      "finding_ids, and make that a correlation. A listed address that only probed and failed is still worth blocking; one that logged in is an incident.\n"
+      "- Keep every free-text field short and finish every sentence: the reply has a hard size limit and a cut-off answer is useless.\n"
       "- Assess every finding_id you receive exactly once. Refer to findings only by the finding_id values given.\n"
       "- summary: what the administrator must know first, 2-4 sentences. overall_risk is the highest justified risk of this batch.\n"
       "\n"
@@ -175,7 +251,8 @@ PromptParts buildPrompt(const std::string& target, const std::vector<Finding>& f
     arr.push_back(findingForPrompt(f, strict));
     out.finding_ids.push_back(f.id);
   }
-  const nlohmann::json doc = {{"target", cleanString(target, 100)}, {"host_context", host_context}, {"findings", arr}};
+  nlohmann::json doc = {{"target", cleanString(target, 100)}, {"host_context", host_context}, {"findings", arr}};
+  if (const auto hostile = hostileAddresses(findings); !hostile.empty()) doc["hostile_addresses"] = hostile;
   std::string body = doc.dump();
   for (size_t pos; (pos = body.find("TELEMETRY>>>")) != std::string::npos;) body.insert(pos + 9, "_");  // data must not fake the end marker
   out.user =

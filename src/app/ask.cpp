@@ -199,7 +199,7 @@ std::string askLanguage(const std::string& question, const std::string& fallback
   return fallback == "en" ? "en" : "it";
 }
 
-AskContext gatherAskContext(Store& store, const std::vector<std::string>& targets, const std::vector<std::string>& configured, const AskWindow& window) {
+AskContext gatherAskContext(Store& store, const std::vector<std::string>& targets, const std::vector<std::string>& configured, const AskWindow& window, bool scoped, AsnDb* asn) {
   using nlohmann::json;
   AskContext ctx;
   ctx.window = window;
@@ -245,9 +245,12 @@ AskContext gatherAskContext(Store& store, const std::vector<std::string>& target
     for (const auto& i : inc.value()) {
       if (incidents.size() >= kMaxIncidents) break;
       if (i.last_ts < window.from || i.first_ts > window.to) continue;
-      bool mine = false;
-      for (const auto& t : i.targets) if (t.is_string() && inTargets(t.get<std::string>())) mine = true;
-      if (!mine) continue;
+      bool mine = false, foreign = false;
+      for (const auto& t : i.targets) {
+        if (t.is_string() && inTargets(t.get<std::string>())) mine = true;
+        else foreign = true;
+      }
+      if (!mine || (scoped && foreign)) continue;
       incidents.push_back({{"incident_id", i.id}, {"title", report::sanitize(i.title, 200)}, {"severity", toString(i.severity)}, {"status", i.status},
                            {"first", report::fmtTime(i.first_ts)}, {"last", report::fmtTime(i.last_ts)}, {"stages", i.stages}, {"shared", i.entities},
                            {"finding_ids", i.finding_ids}});
@@ -280,16 +283,33 @@ AskContext gatherAskContext(Store& store, const std::vector<std::string>& target
 
   json sources = json::array();
   for (const auto& t : ctx.targets) {
-    auto s = store.listSources(window.from, t, 5);
+    auto s = store.listSources(window.from, t, 10);
     if (!s) continue;
     for (const auto& r : s.value()) {
       if (r.last_ts > window.to) continue;
-      sources.push_back({{"target", t}, {"address", r.ip}, {"ssh_failures", r.ssh_fail}, {"ssh_logins", r.ssh_ok}, {"scans", r.scans}, {"web_hits", r.web_hits}, {"web_4xx", r.web_4xx}});
+      // what the address asked for on the web server (failed or attack-looking requests): without it "web_4xx: 1" can not be explained
+      json requests = json::array();
+      for (const auto& w : r.web) {
+        if (requests.size() >= 3) break;
+        json q = {{"status", w.status}, {"request", report::sanitize(w.method + " " + w.path, 140)}, {"times", w.count}};
+        if (!w.categories.empty()) q["attack_categories"] = report::sanitize(w.categories, 80);
+        if (!w.ua.empty()) q["user_agent"] = report::sanitize(w.ua, 80);
+        requests.push_back(std::move(q));
+      }
+      json src = {{"target", t}, {"address", r.ip}, {"ssh_failures", r.ssh_fail}, {"ssh_logins", r.ssh_ok}, {"scans", r.scans}, {"web_hits", r.web_hits}, {"web_4xx", r.web_4xx},
+                  {"web_requests", requests}};
+      if (asn) {  // who owns the network: a scanner is far more often in a hosting/cloud network than a visitor is (a hint, not proof)
+        if (const auto n = asn->lookup(r.ip)) {
+          src["network_owner"] = "AS" + std::to_string(n->asn) + " " + report::sanitize(n->org, 80);
+          src["network_is_probably_hosting"] = n->hosting;
+        }
+      }
+      sources.push_back(std::move(src));
     }
   }
 
   size_t mails = 0;
-  if (auto n = store.listNotifications(100)) {
+  if (auto n = scoped ? Result<std::vector<Store::Notification>>(std::vector<Store::Notification>{}) : store.listNotifications(100)) {
     for (const auto& m : n.value()) if (m.status == "sent" && m.kind != "test" && m.created_at >= window.from && m.created_at <= window.to) ++mails;
   }
 
@@ -305,6 +325,7 @@ AskContext gatherAskContext(Store& store, const std::vector<std::string>& target
                {"package_changes_not_shown", pkg_total - packages.size()},
                {"attack_sources_top", sources},
                {"collection_problems", problems}};
+  if (scoped) ctx.facts["counts"].erase("mails_sent");  // mail history covers every machine
   return ctx;
 }
 

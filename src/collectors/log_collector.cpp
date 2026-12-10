@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <set>
 
 #include "core/sha256.h"
 #include "core/util.h"
@@ -34,6 +35,33 @@ bool wildcard(const std::string& p, const std::string& s) {
   }
   while (pi < p.size() && p[pi] == '*') ++pi;
   return pi == p.size();
+}
+
+// Which service a log file named by the administrator belongs to, judged by its path.
+std::pair<std::optional<LogCollector::Kind>, std::string> serviceKindOfImpl(const std::string& path) {
+  using K = LogCollector::Kind;
+  std::string l;
+  for (char c : path) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const std::string b = util::baseName(l);
+  if (b == "mail.log" || b == "maillog" || b == "mail.info" || b == "mail.warn" || b == "mail.err") return {K::Mail, ""};
+  if (l.find("mysql") != std::string::npos || l.find("mariadb") != std::string::npos) return {K::Db, "mysql"};
+  if (l.find("postgres") != std::string::npos) return {K::Db, "postgres"};
+  if (l.find("redis") != std::string::npos) return {K::Db, "redis"};
+  if (l.find("mongo") != std::string::npos) return {K::Db, "mongodb"};
+  if (l.find("named") != std::string::npos || l.find("unbound") != std::string::npos || l.find("dnsmasq") != std::string::npos || l.find("/bind/") != std::string::npos) return {K::Dns, ""};
+  return {std::nullopt, ""};
+}
+
+// Files of a web server's log directory that are worth reading: every access log (whatever the virtual host calls it)
+// and every error log. Audit and TLS-handshake logs are large, write-heavy and carry no request lines: skipped.
+std::optional<LogCollector::Kind> webLogKind(const std::string& name) {
+  std::string l;
+  for (char c : name) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (const char* skip : {"audit", "modsec", "ssl_request", "ssl_engine", "ssl_error", "suexec", "cache", "rewrite"}) {
+    if (l.find(skip) != std::string::npos) return std::nullopt;
+  }
+  if (l.find("error") != std::string::npos) return LogCollector::Kind::WebError;
+  return LogCollector::Kind::Web;
 }
 
 std::string headHash(const std::string& bytes) { return Sha256::hex(bytes).substr(0, 16); }
@@ -97,39 +125,81 @@ std::vector<std::string> LogCollector::expand(ITransport& t, const std::string& 
 }
 
 void LogCollector::detect(ITransport& t, std::vector<std::string>& warnings) {
-  struct Cand { std::string path; Kind kind; };
+  struct Cand { std::string path; Kind kind; std::string engine; };
   std::vector<Cand> cands;
   if (!opts_.log_paths.empty()) {
     for (std::string p : opts_.log_paths) {
       std::optional<Kind> forced;
-      for (const auto& [prefix, k] : std::initializer_list<std::pair<const char*, Kind>>{{"auth:", Kind::Auth}, {"web:", Kind::Web}, {"kernel:", Kind::Kernel}, {"syslog:", Kind::Syslog}}) {
+      std::string forced_engine;
+      for (const auto& [prefix, k] : std::initializer_list<std::pair<const char*, Kind>>{{"auth:", Kind::Auth}, {"web:", Kind::Web}, {"kernel:", Kind::Kernel}, {"syslog:", Kind::Syslog},
+                                                                                         {"mail:", Kind::Mail}, {"dns:", Kind::Dns}, {"mysql:", Kind::Db}, {"postgres:", Kind::Db},
+                                                                                         {"redis:", Kind::Db}, {"mongodb:", Kind::Db}}) {
         if (util::startsWith(p, prefix)) {
           forced = k;
+          if (k == Kind::Db) forced_engine = std::string(prefix).substr(0, std::string(prefix).size() - 1);
           p = p.substr(std::string(prefix).size());
         }
       }
       for (const auto& path : expand(t, p)) {
         Kind k = Kind::Syslog;
+        std::string engine = forced_engine;
         const std::string b = util::baseName(path);
-        if (forced) k = *forced;
-        else if (b.find("auth") != std::string::npos || b == "secure") k = Kind::Auth;
-        else if (b.find("access") != std::string::npos) k = Kind::Web;
-        else if (b.find("kern") != std::string::npos) k = Kind::Kernel;
-        cands.push_back({path, k});
+        if (forced) {
+          k = *forced;
+        } else if (b.find("auth") != std::string::npos || b == "secure") {
+          k = Kind::Auth;
+        } else if (b.find("access") != std::string::npos) {
+          k = Kind::Web;
+        } else if (b.find("error") != std::string::npos && (path.find("nginx") != std::string::npos || path.find("apache") != std::string::npos || path.find("httpd") != std::string::npos)) {
+          k = Kind::WebError;
+        } else if (b.find("kern") != std::string::npos) {
+          k = Kind::Kernel;
+        } else if (opts_.log_services) {
+          const auto [sk, se] = serviceKindOfImpl(path);
+          if (sk) {
+            k = *sk;
+            engine = se;
+          }
+        }
+        cands.push_back({path, k, engine});
       }
     }
   } else {
     for (const char* p : {"/var/log/auth.log", "/var/log/secure"}) cands.push_back({p, Kind::Auth});
+    // Web servers: every access and error log in their directories, so a virtual host with a log of its own needs no configuration.
+    // At most 20 files per directory; rotated and compressed copies are never listed; only what is new is read, within the usual caps.
     for (const char* p : {"/var/log/nginx/access.log", "/var/log/apache2/access.log", "/var/log/apache2/other_vhosts_access.log", "/var/log/httpd/access_log"}) cands.push_back({p, Kind::Web});
+    for (const char* p : {"/var/log/nginx/error.log", "/var/log/apache2/error.log", "/var/log/httpd/error_log"}) cands.push_back({p, Kind::WebError});
+    for (const char* dir : {"/var/log/nginx", "/var/log/apache2", "/var/log/httpd"}) {
+      for (const auto& path : expand(t, std::string(dir) + "/*log")) {
+        if (const auto k = webLogKind(util::baseName(path))) cands.push_back({path, *k, ""});
+      }
+    }
+    {  // the fixed names above and the directory listing overlap: one source per file
+      std::set<std::string> seen;
+      std::vector<Cand> uniq;
+      for (auto& c : cands) if (seen.insert(c.path).second) uniq.push_back(std::move(c));
+      cands = std::move(uniq);
+    }
     cands.push_back({"/var/log/kern.log", Kind::Kernel});
     for (const char* p : {"/var/log/syslog", "/var/log/messages"}) cands.push_back({p, Kind::Syslog});
+    if (opts_.log_services) {
+      // Only files that exist are ever read, so a machine without these services pays one cheap probe every few minutes and nothing else.
+      for (const char* p : {"/var/log/mail.log", "/var/log/maillog"}) cands.push_back({p, Kind::Mail, ""});
+      for (const char* p : {"/var/log/mysql/error.log", "/var/log/mysqld.log", "/var/log/mariadb/mariadb.log"}) cands.push_back({p, Kind::Db, "mysql"});
+      for (const auto& path : expand(t, "/var/log/postgresql/postgresql-*.log")) cands.push_back({path, Kind::Db, "postgres"});
+      for (const char* p : {"/var/log/redis/redis-server.log", "/var/log/redis/redis.log"}) cands.push_back({p, Kind::Db, "redis"});
+      cands.push_back({"/var/log/mongodb/mongod.log", Kind::Db, "mongodb"});
+      for (const char* p : {"/var/log/dnsmasq.log", "/var/log/unbound/unbound.log", "/var/log/unbound.log"}) cands.push_back({p, Kind::Dns, ""});
+      for (const auto& path : expand(t, "/var/log/named/*.log")) cands.push_back({path, Kind::Dns, ""});
+    }
   }
 
   // A cheap read of one byte tells "exists and is readable" apart from the rest.
   std::vector<ReadOp> probes;
   for (const auto& c : cands) probes.push_back(ReadOp::tail(c.path, 0, 1));
   const auto res = t.bulk(probes);
-  bool auth = false, kern = false;
+  bool auth = false, kern = false, mail = false, dns = false;
   std::vector<Source> found;
   for (size_t i = 0; i < cands.size(); ++i) {
     if (!res[i].ok) {
@@ -141,19 +211,37 @@ void LogCollector::detect(ITransport& t, std::vector<std::string>& warnings) {
     s.kind = cands[i].kind;
     s.parse_auth = s.kind == Kind::Auth;
     s.parse_kernel = s.kind == Kind::Kernel;
+    s.engine = cands[i].engine;
+    if (s.kind == Kind::Mail || s.kind == Kind::Db || s.kind == Kind::Dns || s.kind == Kind::WebError) s.chunk = kServiceChunk;
     auth |= s.kind == Kind::Auth;
     kern |= s.kind == Kind::Kernel;
+    mail |= s.kind == Kind::Mail;
+    dns |= s.kind == Kind::Dns;
     found.push_back(std::move(s));
   }
   // The combined syslog only fills the gaps left by the dedicated logs (otherwise every event would count twice).
+  // A combined syslog also carries the mail and DNS-server lines, but only when those services run here is it worth parsing them from it.
+  bool mail_service = false, dns_service = false;
+  if (opts_.log_services && (!mail || !dns)) {
+    const std::vector<std::string> mail_conf = {"/etc/postfix", "/etc/dovecot"}, dns_conf = {"/etc/dnsmasq.conf", "/etc/dnsmasq.d", "/etc/unbound", "/etc/bind", "/etc/named.conf"};
+    std::vector<ReadOp> sp;
+    for (const auto& c : mail_conf) sp.push_back(ReadOp::stat(c));
+    for (const auto& c : dns_conf) sp.push_back(ReadOp::stat(c));
+    const auto sr = t.bulk(sp);
+    for (size_t i = 0; i < sr.size(); ++i) (i < mail_conf.size() ? mail_service : dns_service) |= sr[i].ok;
+  }
   sources_.clear();
   for (auto& s : found) {
     if (s.kind == Kind::Syslog) {
       s.parse_auth = !auth;
       s.parse_kernel = !kern;
-      if (!s.parse_auth && !s.parse_kernel && !opts_.log_templates) continue;  // already covered, unless every message shape is being learned
+      s.parse_mail = mail_service && !mail;
+      s.parse_dns = dns_service && !dns;
+      if (!s.parse_auth && !s.parse_kernel && !s.parse_mail && !s.parse_dns && !opts_.log_templates) continue;  // already covered, unless every message shape is being learned
       auth = auth || s.parse_auth;
       kern = kern || s.parse_kernel;
+      mail = mail || s.parse_mail;
+      dns = dns || s.parse_dns;
     }
     sources_.push_back(std::move(s));
   }
@@ -175,6 +263,24 @@ void LogCollector::feed(const Source& s, const std::string& data, int64_t now) {
     analyzer_.feedWeb(s.path, lines, now);
     return;
   }
+  if (s.kind == Kind::WebError) {
+    analyzer_.feedWebError(s.path, lines, now);
+    return;
+  }
+  if (s.kind == Kind::Mail) {
+    services_.feedMail(lines, now);
+    return;
+  }
+  if (s.kind == Kind::Db) {
+    services_.feedDb(s.engine, lines, now);
+    return;
+  }
+  if (s.kind == Kind::Dns) {
+    services_.feedDns(lines, now);
+    return;
+  }
+  if (s.parse_mail) services_.feedMail(lines, now);
+  if (s.parse_dns) services_.feedDns(lines, now);
   if (s.parse_auth) analyzer_.feedAuth(s.path, lines, now);
   if (s.parse_kernel) analyzer_.feedKernel(s.path, lines, now);
   if (!s.parse_auth && !s.parse_kernel) analyzer_.feedGeneric(s.path, lines, now);
@@ -191,7 +297,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
   for (const auto& s : sources_) {
     states.push_back(loadState(s.path));
     ops.push_back(ReadOp::tail(s.path, 0, kHeadBytes));
-    ops.push_back(ReadOp::tail(s.path, states.back() ? states.back()->offset : 0, states.back() ? kChunk : 0));
+    ops.push_back(ReadOp::tail(s.path, states.back() ? states.back()->offset : 0, states.back() ? s.chunk : 0));
   }
   const auto res = t.bulk(ops);
 
@@ -208,7 +314,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
     FileState next;
     std::vector<Chunk> chunks;
   };
-  struct Need { size_t work, chunk; std::string path; uint64_t offset; };
+  struct Need { size_t work, chunk; std::string path; uint64_t offset; uint64_t len; };
   std::vector<Work> works;
   std::vector<Need> needs;
 
@@ -229,7 +335,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
 
     auto need = [&](const std::string& path, uint64_t off, bool main, bool drop) {
       w.chunks.push_back({{}, off, main, drop, false});
-      needs.push_back({works.size(), w.chunks.size() - 1, path, off});
+      needs.push_back({works.size(), w.chunks.size() - 1, path, off, s.chunk});
     };
 
     if (!states[i]) {  // first time we see this log: start at the end (or a little before, if asked)
@@ -248,10 +354,10 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
       } else if (!body.ok) {
         out.warnings.push_back("cannot read " + s.path + ": " + body.error.substr(0, 80));
         continue;
-      } else if (size - st.offset > kChunk * 8) {
+      } else if (size - st.offset > s.chunk * 8) {
         // far behind: jump to the freshest chunk instead of replaying hours of old logs
-        out.warnings.push_back("skipped " + std::to_string(size - st.offset - kChunk) + " byte(s) of " + s.path + " (log grew faster than it can be read)");
-        need(s.path, size - kChunk, true, true);
+        out.warnings.push_back("skipped " + std::to_string(size - st.offset - s.chunk) + " byte(s) of " + s.path + " (log grew faster than it can be read)");
+        need(s.path, size - s.chunk, true, true);
       } else {
         w.next.offset = st.offset;
         w.chunks.push_back({body.tail.data, st.offset, true, false, true});
@@ -263,7 +369,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
   // Stage 2: the extra reads (rotation, backfill, jumps), in one more batch.
   if (!needs.empty()) {
     std::vector<ReadOp> rops;
-    for (const auto& n : needs) rops.push_back(ReadOp::tail(n.path, n.offset, kChunk));
+    for (const auto& n : needs) rops.push_back(ReadOp::tail(n.path, n.offset, n.len));
     const auto rres = t.bulk(rops);
     for (size_t k = 0; k < needs.size(); ++k) {
       Chunk& c = works[needs[k].work].chunks[needs[k].chunk];
@@ -295,7 +401,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
       size_t end = d.size();
       if (!d.empty() && d.back() != '\n') {
         const size_t nl = d.rfind('\n');
-        end = nl == std::string::npos ? (d.size() >= kChunk ? d.size() : begin) : nl + 1;
+        end = nl == std::string::npos ? (d.size() >= s.chunk ? d.size() : begin) : nl + 1;
       }
       if (end > begin) feed(s, d.substr(begin, end - begin), now);
       if (c.main) w.next.offset = c.base + end;
@@ -327,6 +433,7 @@ Result<CollectOutput> LogCollector::collect(ITransport& t) {
 
   ++runs_;
   out.observations = analyzer_.drain(now, &out.warnings);
+  for (auto& o : services_.drain(now, &out.warnings)) out.observations.push_back(std::move(o));
   return out;
 }
 

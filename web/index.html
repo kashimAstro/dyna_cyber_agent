@@ -8,11 +8,12 @@
 <title>dyna_cyber_agent - console</title>
 <style>
 :root{--bg:#f3f5f9;--panel:#fff;--panel2:#f8fafc;--line:#e3e8ef;--txt:#111827;--mut:#667085;--acc:#4f46e5;--accfg:#fff;
---s4:#b42318;--s3:#c4320a;--s2:#b54708;--s1:#175cd3;--s0:#475467;--ok:#067647;--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08)}
+--s4:#b42318;--s3:#c4320a;--s2:#b54708;--s1:#175cd3;--s0:#475467;--ok:#067647;--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08);
+--v1:#2563eb;--v2:#7c3aed;--v3:#0e8f73;--v4:#c2670a}
 :root[data-theme=dark]{--bg:#0b1020;--panel:#141b2e;--panel2:#10172a;--line:#26304a;--txt:#e6eaf3;--mut:#9aa6c0;--acc:#8b87ff;--accfg:#0b1020;
---s4:#ff7a70;--s3:#ff9b5e;--s2:#f5b04a;--s1:#6aa8ff;--s0:#9aa6c0;--ok:#4ade80;--shadow:none}
+--s4:#ff7a70;--s3:#ff9b5e;--s2:#f5b04a;--s1:#6aa8ff;--s0:#9aa6c0;--ok:#4ade80;--shadow:none;--v1:#6aa8ff;--v2:#b69cff;--v3:#3ddbb0;--v4:#f5b04a}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b1020;--panel:#141b2e;--panel2:#10172a;--line:#26304a;--txt:#e6eaf3;--mut:#9aa6c0;--acc:#8b87ff;--accfg:#0b1020;
---s4:#ff7a70;--s3:#ff9b5e;--s2:#f5b04a;--s1:#6aa8ff;--s0:#9aa6c0;--ok:#4ade80;--shadow:none}}
+--s4:#ff7a70;--s3:#ff9b5e;--s2:#f5b04a;--s1:#6aa8ff;--s0:#9aa6c0;--ok:#4ade80;--shadow:none;--v1:#6aa8ff;--v2:#b69cff;--v3:#3ddbb0;--v4:#f5b04a}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
@@ -77,12 +78,15 @@ td{padding:7px 8px;border-top:1px solid var(--line);vertical-align:top;overflow-
 .drawer .panel{position:absolute;top:0;right:0;bottom:0;width:min(680px,100%);background:var(--bg);overflow-y:auto;padding:16px;border-left:1px solid var(--line)}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:13px}
 .kv dt{color:var(--mut)}.kv dd{margin:0;overflow-wrap:anywhere}
+a.iplink{color:var(--acc);text-decoration:none;border-bottom:1px dotted currentColor}
+a.iplink:hover{border-bottom-style:solid}
 .ai{background:color-mix(in srgb,var(--acc) 9%,var(--panel));border:1px solid color-mix(in srgb,var(--acc) 35%,var(--line));border-radius:10px;padding:12px;margin-top:12px}
 .ai ol,.ai ul{margin:6px 0 0;padding-left:20px}
 .warn{color:var(--s3)}
 .err{background:color-mix(in srgb,var(--s4) 12%,var(--panel));border:1px solid var(--s4);border-radius:8px;padding:10px;margin:10px 0}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:r 1s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes r{to{transform:rotate(360deg)}}
+.btn .spin.b{border-color:currentColor;border-top-color:transparent;opacity:.8}
 .mapwrap{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#0a1020}
 .mapwrap canvas{display:block;width:100%;aspect-ratio:2/1;min-height:260px;touch-action:none;cursor:grab}
 .mapwrap canvas.drag{cursor:grabbing}
@@ -95,6 +99,66 @@ td{padding:7px 8px;border-top:1px solid var(--line);vertical-align:top;overflow-
 .bar2 i{display:block;height:100%;background:var(--s3)}
 iframe.pv{width:100%;height:70vh;border:1px solid var(--line);border-radius:10px;background:#fff}
 #login{max-width:420px;margin:12vh auto;padding:0 16px}
+/* vulnerabilita' per pacchetto */
+.pkglist{display:flex;flex-direction:column;gap:8px}
+.pkg{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.pkg.hot{border-left:4px solid var(--s4)}
+.pkg.open{border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
+.pkghead{all:unset;box-sizing:border-box;width:100%;display:grid;grid-template-columns:18px minmax(160px,1.4fr) 70px 120px minmax(120px,1.6fr) 110px minmax(130px,1.3fr);gap:10px;align-items:center;padding:11px 14px;cursor:pointer}
+.pkghead:hover{background:var(--panel2)}
+.pkghead:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.caret{display:inline-block;color:var(--mut);transition:transform .15s}
+.pkg.open .caret{transform:rotate(90deg)}
+.pname{overflow-wrap:anywhere}
+.pcount{white-space:nowrap}
+.pmax,.pfix{font-size:13px}
+.pkgbody{border-top:1px solid var(--line);padding:6px 14px 12px;background:var(--panel2)}
+.svcgrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));margin-bottom:14px}
+.svckpi{border-left:4px solid var(--c,var(--acc))}
+.svckpi .n{font-size:28px;font-weight:800;line-height:1.1}
+.svckpi .l{color:var(--mut);font-size:12.5px}
+.svckpi .sub{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:12.5px;color:var(--mut)}
+.svckpi .sub b{color:var(--txt)}
+.svcchart{display:flex;align-items:flex-end;justify-content:space-around;gap:3px;height:140px;padding:4px 0 0;border-bottom:1px solid var(--line)}
+.svccol{flex:1;min-width:6px;max-width:56px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch}
+.svcstack{display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0;overflow:hidden;min-height:2px}
+.svcstack i{display:block;min-height:1px}
+.svcdays{display:flex;justify-content:space-around;gap:3px;margin-top:4px}
+.svcdays span{flex:1;min-width:6px;max-width:56px;text-align:center;font-size:10.5px;color:var(--mut);white-space:nowrap;overflow:visible}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:12.5px;color:var(--mut)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.svchead{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.card .svchead h3,.card.svckpi h3{margin:0;border:0;padding:0}
+.svchead .btn{white-space:nowrap;padding:4px 12px;font-size:12.5px}
+.svctable td.mono,.svctable td:nth-child(n+4){white-space:nowrap}
+.svchead .dot{width:10px;height:10px;border-radius:50%;background:var(--c)}
+.svcnote{color:var(--mut);font-size:12.5px;margin:0 0 10px}
+.svcnone{color:var(--mut);font-size:13px;padding:10px 12px;border:1px dashed var(--line);border-radius:8px}
+.minibar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line)}
+.minibar i{display:block;height:100%}
+.vdist{display:flex;flex-direction:column;gap:7px}
+.vrow{display:grid;grid-template-columns:minmax(70px,120px) 1fr 38px;gap:10px;align-items:center;font-size:13px}
+.vrow.vlink{cursor:pointer;border-radius:6px}
+.vrow.vlink:hover{background:var(--panel2)}
+.vlab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtrack{height:12px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);overflow:hidden;display:block}
+.vtrack i{display:block;height:100%}
+.vtrack.stack{display:flex;background:var(--line);border:0}
+.vtrack.stack i{display:block;height:100%}
+.vnum{text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:900px){.pkghead{grid-template-columns:18px 1fr auto;row-gap:6px}.pkghead .minibar{grid-column:2/4}.pkghead .pchips,.pkghead .pmax,.pkghead .pfix{grid-column:2/4}}
+/* rifiniture generali */
+.kpi{position:relative;overflow:hidden}
+.kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--line)}
+.kpi .n{font-variant-numeric:tabular-nums}
+tbody tr:hover td{background:color-mix(in srgb,var(--acc) 5%,transparent)}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+.card h3{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.btn:focus-visible,.iconbtn:focus-visible,nav button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+table.status td.nw,table.status th.nw{white-space:nowrap;overflow-wrap:normal;word-break:keep-all}
+table.status td.tgt{max-width:34ch;overflow:hidden;text-overflow:ellipsis}
+table.status .num{text-align:right;font-variant-numeric:tabular-nums}
+table.status td:last-child{width:100%;min-width:200px}
 .hide{display:none!important}
 .btn.danger{background:var(--s4);color:#fff}
 :root[data-theme=dark] .btn.danger{color:#0b1020}
@@ -141,7 +205,10 @@ iframe.pv{width:100%;height:70vh;border:1px solid var(--line);border-radius:10px
   <div class="card">
     <h2>dyna_cyber_agent</h2>
     <p class="mut" id="loginhelp"></p>
-    <form id="loginform"><input id="tokeninput" type="password" autocomplete="off" placeholder="token" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--panel)"><div id="loginerr" class="err hide"></div><p><button class="btn" type="submit" id="loginbtn"></button></p></form>
+    <form id="loginform">
+      <div id="userbox"><input id="userinput" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);margin-bottom:8px"><input id="passinput" type="password" autocomplete="current-password" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--panel)"></div>
+      <input id="tokeninput" class="hide" type="password" autocomplete="off" placeholder="token" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--panel)">
+      <div id="loginerr" class="err hide"></div><p><button class="btn" type="submit" id="loginbtn"></button> <button class="btn sec" type="button" id="logmode"></button></p></form>
   </div>
 </div>
 
@@ -162,6 +229,48 @@ iframe.pv{width:100%;height:70vh;border:1px solid var(--line);border-radius:10px
 /* The page is written in Italian; with <html lang="en"> (set by the server from the agent's `language`) every UI string goes through this table. */
 const LANG=document.documentElement.lang==="en"?"en":"it";
 const EN={
+  "Servizi":"Services",
+  "Posta (IMAP, POP3, SMTP)":"Mail (IMAP, POP3, SMTP)",
+  "Database":"Databases",
+  "DNS":"DNS",
+  "Login alle applicazioni web":"Web application logins",
+  "login falliti":"failed logins",
+  "login riusciti":"successful logins",
+  "rifiuti e verdetti SPF/DKIM":"rejections and SPF/DKIM verdicts",
+  "sonde e sospetti di injection":"probes and injection suspects",
+  "anomalie":"anomalies",
+  "tentativi di login":"login attempts",
+  "risposte con redirect":"redirect answers",
+  "Legge mail.log (dovecot, postfix, policyd-spf, opendkim, opendmarc): tentativi di indovinare le password, accessi da paesi nuovi, relay aperto, raccolta di indirizzi, mittenti falsificati.":"Reads mail.log (dovecot, postfix, policyd-spf, opendkim, opendmarc): password guessing, logins from new countries, open relay, address harvesting, forged senders.",
+  "Legge i log di MySQL/MariaDB, PostgreSQL, Redis e MongoDB: accessi falliti, istruzioni con schemi di SQL injection (i valori vengono tolti prima di salvarle), errori di sintassi a raffica.":"Reads the logs of MySQL/MariaDB, PostgreSQL, Redis and MongoDB: failed logins, statements with SQL injection patterns (values are removed before saving), bursts of syntax errors.",
+  "Legge i log di dnsmasq, unbound e BIND: risposte sospette (avvelenamento della cache), rebinding, validazione DNSSEC fallita, tunnel, flussi di query ANY. Controlla anche i file locali (resolv.conf, hosts) con il collector dns.":"Reads the logs of dnsmasq, unbound and BIND: suspicious replies (cache poisoning), rebinding, failed DNSSEC validation, tunnels, floods of ANY queries. The dns collector also checks the local files (resolv.conf, hosts).",
+  "Conta i POST verso le pagine di login nell'access log (wp-login.php, /login, xmlrpc.php...), da un indirizzo solo o da tanti insieme. Qui compaiono anche XSS, SSRF e NoSQL injection.":"Counts POSTs to login pages in the access log (wp-login.php, /login, xmlrpc.php...), from one address or from many at once. XSS, SSRF and NoSQL injection also show up here.",
+  "Nessuna attivita' registrata nel periodo.":"No activity recorded in the period.",
+  "Attivita' sospetta per giorno e servizio":"Suspicious activity per day and service",
+  "Attivita' sospetta per giorno":"Suspicious activity per day",
+  " indirizzi":" addresses",
+  " esterni":" external",
+  "Servizio":"Service",
+  "probabile hosting/cloud":"probably hosting/cloud",
+  "Per bloccare o ignorare questo indirizzo usa i filtri di esclusione nelle Impostazioni.":"To block or ignore this address use the exclusion filters in Settings.",
+  " finding aperti":" open findings",
+  "nessun finding aperto":"no open findings",
+  "Posizione / rete":"Location / network",
+  "Utenti":"Users",
+  "Nessun indirizzo da mostrare.":"No address to show.",
+  "Nessun dato nel periodo. Il servizio potrebbe non essere installato su queste macchine, i suoi log potrebbero non essere leggibili dall'agente (vedi analysis.logs.services e i percorsi in log_paths), oppure non e' successo nulla.":"No data in the period. The service may not be installed on these machines, its logs may not be readable by the agent (see analysis.logs.services and the paths in log_paths), or nothing happened.",
+  "Primi 25 su ":"First 25 of ",
+  "Servizi esposti: posta, database, DNS, login web":"Exposed services: mail, databases, DNS, web logins",
+  "ultimi 90 giorni":"last 90 days",
+  "L'agente legge solo il contenuto nuovo dei log, in blocchi piccoli e con un tetto per ciclo; non interroga i servizi e non genera traffico di rete. Dei messaggi mail non legge mai il corpo, e dalle query SQL toglie i valori.":"The agent reads only the new content of the logs, in small blocks with a cap per cycle; it does not query the services and generates no network traffic. It never reads the body of mail messages, and it strips the values from SQL queries.",
+  "Accesso scaduto o non valido: entra di nuovo.":"Session expired or not valid: sign in again.",
+  "Accedi con utente e password":"Sign in with user and password","Accedi con il token":"Sign in with the token",
+  "Inserisci il token dell'amministratore. Si trova nel file indicato all'avvio dell'agente (":"Enter the administrator's token. It is in the file named when the agent starts (",
+  "Entra con il tuo nome utente e la tua password.":"Sign in with your user name and password.",
+  "Utente o password errati.":"Wrong user or password.",
+  "Accessi alla console":"Console access",
+  "Oltre al token dell'amministratore puoi creare utenti con nome e password, in sola lettura o operatori, e limitarli ad alcune macchine.":"Besides the administrator's token you can create users with a name and a password, read-only or operators, and limit them to some machines.",
+  "Gestisci gli utenti":"Manage users",
   "Panoramica":"Overview",
   "Vulnerabilita'":"Vulnerabilities",
   "Mappa":"Map",
@@ -201,7 +310,7 @@ const EN={
   "Modello linguistico":"Language model",
   "Attivo - analisi e report AI disponibili.":"Active - AI analysis and reports available.",
   "Non configurato (llm.enabled: false): analisi e sintesi AI non disponibili.":"Not configured (llm.enabled: false): AI analysis and synthesis unavailable.",
-  "Le analisi mirate si lanciano dalla scheda di un finding o dalla scheda \"Analisi AI\".":"Targeted analyses are started from a finding's panel or from the \"AI analysis\" tab.",
+  "Le analisi mirate e le domande si lanciano dalla scheda di un finding o dalla scheda \"Assistente AI\".":"Targeted analyses and questions are started from a finding's panel or from the \"AI assistant\" tab.",
   "Analizza con AI i selezionati (":"Analyse selected with AI (",
   "tutti i target":"all targets",
   "Cerca (regola, titolo, soggetto, tag, MITRE...)":"Search (rule, title, subject, tag, MITRE...)",
@@ -227,6 +336,16 @@ const EN={
   "CVSS alto":"CVSS high",
   "con correzione":"with a fix",
   "Cerca CVE, pacchetto, descrizione":"Search CVE, package, description",
+  "critica":"critical","alta":"high","media":"medium","bassa":"low"," pacchetti":" packages"," pacchetto":" package","Espandi tutti":"Expand all","Comprimi tutti":"Collapse all",
+  "correzione: ":"fix: ","nessuna correzione nota":"no known fix","Per gravita' (CVSS), risultati mostrati":"By severity (CVSS), results shown",
+  "Pacchetti con piu' CVE":"Packages with most CVEs","Apri l'elenco":"Open the list","in ":"in ","nuove":"new",
+  "Rete":"Network","probabile hosting / cloud":"probable hosting / cloud",
+  "Richieste web registrate":"Recorded web requests","Solo quelle fallite (4xx) o che sembrano un attacco; le normali non vengono salvate. La query dell'URL e' omessa.":"Only failed (4xx) or attack-looking ones; ordinary requests are not stored. The URL query is left out.",
+  "Richiesta":"Request","Volte":"Times","Categoria":"Category",
+  "ogni gravita'":"any severity","sfruttate":"exploited","critica (CVSS 9 o piu')":"critical (CVSS 9 or more)","alta (CVSS 7-8.9)":"high (CVSS 7-8.9)",
+  "media (CVSS 4-6.9)":"medium (CVSS 4-6.9)","bassa (CVSS sotto 4)":"low (CVSS below 4)","senza punteggio":"no score","Pacchetto (es. php, openssl)":"Package (e.g. php, openssl)",
+  " elencate su ":" listed of "," trovate":" found"," sotto la soglia di punteggio (min_cvss ":" below the score threshold (min_cvss "," oltre il limite max_listed (":" over the max_listed limit (",
+  ", le piu' gravi) ":", the most serious) ","Mostra altri":"Show more",
   "tutte":"all",
   "solo sfruttate":"exploited only",
   "solo nuove":"new only",
@@ -366,7 +485,7 @@ const EN={
   "riavvio in attesa":"reboot pending",
   "Inserisci il token della console. Si trova nel file indicato all'avvio dell'agente (":"Enter the console token. It is in the file shown when the agent starts (",
   " nella ":" in ",
-  "Entra":"Sign in",
+  "Entra":"Sign in","Accesso in corso...":"Signing in...",
   "Esci":"Log out",
   "Accetta come normali i selezionati (":"Accept selected as normal (",
   "Riapri i selezionati":"Reopen selected",
@@ -481,7 +600,7 @@ const EN={
   "Reset completato":"Reset complete",
   "Reset totale":"Total reset",
   "Reset totale...":"Total reset...",
-  "Restano: i database pubblici (CVE, liste di minacce, posizioni), la configurazione, le chiavi e i log. Prima del reset l'agente salva una copia del database accanto all'originale. Dopo il reset la baseline ricomincia: nel periodo di apprendimento le regole di novita' restano mute.":"Kept: the public databases (CVE, threat lists, locations), the configuration, the keys and the logs. Before the reset the agent saves a copy of the database next to the original. After the reset the baseline starts over: during the learning period the novelty rules stay quiet.",
+  "Restano: i database pubblici (CVE, liste di minacce, posizioni), gli utenti della console, la configurazione, le chiavi e i log. Prima del reset l'agente salva una copia del database accanto all'originale. Dopo il reset la baseline ricomincia: nel periodo di apprendimento le regole di novita' restano mute.":"Kept: the public databases (CVE, threat lists, locations), the console users, the configuration, the keys and the logs. Before the reset the agent saves a copy of the database next to the original. After the reset the baseline starts over: during the learning period the novelty rules stay quiet.",
   "Riattiva":"Resume",
   "Riepilogo":"Digest",
   "Rimuovere il filtro? Cio' che copriva tornera' a essere analizzato alla prossima raccolta.":"Remove the filter? What it covered will be analysed again at the next collection.",
@@ -535,15 +654,76 @@ const EN={
   "ogni minuto":"every minute",
   "scaduto":"expired",
   "sospesa":"paused",
-  "tutte le macchine":"all machines"
+  "tutte le macchine":"all machines",
+  "Assistente AI":"AI assistant",
+  "Relazioni":"Relations",
+  "Il report riguarda solo le tue macchine: ":"The report covers only your machines: ",
+  "Fai una domanda":"Ask a question",
+  "Analizza i finding":"Analyse findings",
+  "Scrivi una domanda libera: l'agente trova i dati e risponde":"Write a free question: the agent finds the data and answers",
+  "Scegli quali finding aperti far valutare al modello":"Choose which open findings the model should assess",
+  "Linea del tempo":"Timeline",
+  "Linea del tempo dell'incidente":"Incident timeline",
+  "Linea del tempo dell'indirizzo":"Address timeline",
+  "Nessun evento da mostrare.":"No events to show.",
+  "finding (colore = gravita')":"finding (colour = severity)",
+  "primo contatto":"first contact",
+  "ultimo contatto":"last contact",
+  "incidente":"incident",
+  "Incidente":"Incident",
+  "Apri la scheda dell'indirizzo":"Open the address card",
+  "Scheda completa":"Full card",
+  "Scheda dell'indirizzo ":"Address card ",
+  "Comando copiato: controllalo prima di eseguirlo":"Command copied: review it before running it",
+  "Copia comando di blocco (nft)":"Copy block command (nft)",
+  "L'agente non blocca nulla: e' solo testo da usare sul firewall.":"The agent blocks nothing: it is just text to use on the firewall.",
+  "Ha ottenuto un accesso riuscito dopo molti tentativi falliti: l'account va considerato compromesso.":"It got a successful login after many failed attempts: treat the account as compromised.",
+  "E' in una lista pubblica di attaccanti e ha ottenuto un accesso riuscito: l'account va considerato compromesso.":"It is on a public attacker list and got a successful login: treat the account as compromised.",
+  "E' in una lista pubblica di attaccanti noti: ogni suo contatto va considerato ostile.":"It is on a public list of known attackers: treat every contact as hostile.",
+  "Insiste con molti tentativi falliti.":"It keeps trying with many failed attempts.",
+  "Ha sondato le macchine: nessun accesso riuscito registrato.":"It probed the machines: no successful login recorded.",
+  "Nessun comportamento ostile registrato nel periodo.":"No hostile behaviour recorded in the period.",
+  "in lista: ":"listed: ",
+  "Lista pubblica di indirizzi ostili":"Public list of hostile addresses",
+  "7 giorni":"7 days",
+  "30 giorni":"30 days",
+  "90 giorni":"90 days",
+  "1 anno":"1 year",
+  "nessuna attivita' nel periodo":"no activity in the period",
+  "Cosa ha fatto, per servizio":"What it did, by service",
+  "falliti":"failed",
+  "riusciti":"succeeded",
+  "altri":"other",
+  "altri (scansioni, richieste, eventi)":"other (scans, requests, events)",
+  "Macchine toccate: ":"Machines touched: ",
+  "Attivita' per giorno":"Activity per day",
+  "Cosa ha chiesto al server web":"What it asked the web server",
+  "Finding che nominano questo indirizzo":"Findings that name this address",
+  "Posta":"Mail",
+  "Login web":"Web login",
+  "Connessione in uscita":"Outbound connection",
+  "Indirizzi":"Addresses",
+  "Chi attacca cosa: a sinistra gli indirizzi piu' rilevanti (prima chi e' entrato o e' in una lista pubblica, poi chi fa piu' tentativi), al centro i servizi toccati, a destra le macchine. Passa sopra un indirizzo per isolare il suo percorso, clicca per aprire la sua scheda. Una linea rossa e' un accesso riuscito dopo tentativi falliti.":"Who attacks what: on the left the most relevant addresses (first those that got in or are on a public list, then the busiest), in the middle the services touched, on the right the machines. Hover an address to isolate its path, click it to open its card. A red line is a successful login after failed attempts.",
+  "indirizzi esterni attivi":"active external addresses",
+  "su piu' servizi o macchine":"on several services or machines",
+  "in liste pubbliche":"on public lists",
+  "Nessun indirizzo esterno ha toccato le macchine nel periodo.":"No external address touched the machines in the period.",
+  "Relazioni tra indirizzi, servizi e macchine":"Relations between addresses, services and machines",
+  "accesso riuscito dopo fallimenti":"successful login after failures",
+  "in una lista pubblica":"on a public list",
+  "spessore = quantita' di attivita'":"thickness = amount of activity",
+  "Incidenti aperti che coinvolgono questi indirizzi":"Open incidents involving these addresses",
+  "Mostra al massimo 24 indirizzi per volta. Dati dai log gia' letti dall'agente: nessuna sonda, nessun traffico aggiuntivo.":"Shows at most 24 addresses at a time. Data from the logs the agent already read: no probing, no extra traffic."
 };
 const T=s=>LANG==="en"&&EN[s]||s;
 const SEV=["info","low","medium","high","critical"];
 const SEVIT={info:"info",low:T("basso"),medium:T("medio"),high:T("alto"),critical:T("critico")};
 const SEVCOL={4:"var(--s4)",3:"var(--s3)",2:"var(--s2)",1:"var(--s1)",0:"var(--s0)"};
-const TABS=[["overview",T("Panoramica")],["incidents",T("Incidenti")],["ask",T("Chiedi all'agente")],["findings","Finding"],["vulns",T("Vulnerabilita'")],["map",T("Mappa")],["ai",T("Analisi AI")],["report","Report"],["mail","Mail"],["status",T("Stato")],["settings",T("Impostazioni")]];
+const TABS=[["overview",T("Panoramica")],["incidents",T("Incidenti")],["ask",T("Assistente AI")],["findings","Finding"],["vulns",T("Vulnerabilita'")],["map",T("Mappa")],["graph",T("Relazioni")],["services",T("Servizi")],["report","Report"],["mail","Mail"],["status",T("Stato")],["settings",T("Impostazioni")]];
 function pref(k,d){try{const v=localStorage.getItem("pref_"+k);return v===null?d:v;}catch(e){return d;}}
-let token=null,tab=(TABS.map(t=>t[0]).includes(location.hash.slice(1))?location.hash.slice(1):(TABS.map(t=>t[0]).includes(pref("start","overview"))?pref("start","overview"):"overview")),overview=null,timer=null,selected=new Set();
+const canAct=()=>!me||me.admin||me.role==="operator";
+const TABALIAS={ai:"ask"};
+let token=null,me=null,tab=(TABS.map(t=>t[0]).includes(TABALIAS[location.hash.slice(1)]||location.hash.slice(1))?(TABALIAS[location.hash.slice(1)]||location.hash.slice(1)):(TABS.map(t=>t[0]).includes(pref("start","overview"))?pref("start","overview"):"overview")),overview=null,timer=null,selected=new Set();
 
 function h(tag,attrs,...kids){
   const e=document.createElement(tag);
@@ -565,7 +745,7 @@ function chip(t,c){return h("span",{class:"chip "+(c||"")},t);}
 
 async function api(path,opts){
   const r=await fetch(path,{method:opts&&opts.method||"GET",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:opts&&opts.body?JSON.stringify(opts.body):undefined});
-  if(r.status===401){logout(T("Token errato o scaduto."));throw new Error("401");}
+  if(r.status===401){logout(T("Accesso scaduto o non valido: entra di nuovo."));throw new Error("401");}
   const j=await r.json().catch(()=>({error:T("risposta non valida")}));
   if(!r.ok)throw new Error(j.error||("HTTP "+r.status));
   return j;
@@ -582,28 +762,37 @@ async function pollJob(id,onTick){
 
 function logout(msg){
   try{sessionStorage.removeItem("tk");}catch(e){}
-  token=null;clearInterval(timer);
+  if(token&&me&&!me.admin){try{fetch("/api/logout",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:"{}"});}catch(e){}}
+  token=null;me=null;clearInterval(timer);
   $("app").classList.add("hide");$("login").classList.remove("hide");
   const e=$("loginerr");if(msg){e.textContent=msg;e.classList.remove("hide");}else e.classList.add("hide");
 }
 async function enter(t){
   token=t;
-  try{overview=await api("/api/overview");}catch(e){if(e.message!=="401")logout(T("Impossibile contattare l'agente: ")+e.message);return;}
+  try{me=await api("/api/me");overview=await api("/api/overview");}catch(e){if(e.message!=="401")logout(T("Impossibile contattare l'agente: ")+e.message);return;}
   try{sessionStorage.setItem("tk",t);}catch(e){}
   $("login").classList.add("hide");$("app").classList.remove("hide");
-  $("hostline").textContent=overview.host+" - v"+overview.version;
+  if(!tabsFor().some(x=>x[0]===tab))tab="overview";
+  $("hostline").textContent=overview.host+" - v"+overview.version+(me.admin?"":" - "+me.name+(me.all_machines?"":" ("+me.machines.join(", ")+")"));
   renderNav();show(tab);
   armTimer();
 }
+// What each kind of account is offered: the settings and the mail history are the administrator's;
+// the model (analyses, questions) and the report previews only for accounts that may act.
+function tabsFor(){
+  if(!me||me.admin)return TABS;
+  return TABS.filter(([k])=>!["settings","mail"].includes(k)&&(canAct()||!["ask","report"].includes(k)));
+}
 function renderNav(){
-  const n=$("nav");n.replaceChildren(...TABS.map(([k,l])=>h("button",{"aria-current":k===tab?"true":null,onclick:()=>show(k)},l)));
+  const n=$("nav");n.replaceChildren(...tabsFor().map(([k,l])=>h("button",{"aria-current":k===tab?"true":null,onclick:()=>show(k)},l)));
 }
 async function show(k,quiet){
+  k=TABALIAS[k]||k;
   tab=k;renderNav();
   const v=$("view");
   if(!quiet)v.replaceChildren(h("p",{class:"mut"},h("span",{class:"spin"}),T("Caricamento...")));
   try{
-    const content=await ({overview:vOverview,incidents:vIncidents,ask:vAsk,findings:vFindings,vulns:vVulns,map:vMap,ai:vAi,report:vReport,mail:vMail,status:vStatus,settings:vSettings}[k])();
+    const content=await ({overview:vOverview,incidents:vIncidents,ask:vAsk,findings:vFindings,vulns:vVulns,map:vMap,graph:vGraph,services:vServices,report:vReport,mail:vMail,status:vStatus,settings:vSettings}[k])();
     v.replaceChildren(content);
   }catch(e){if(e.message!=="401")v.replaceChildren(h("div",{class:"err"},T("Errore: ")+e.message));}
 }
@@ -654,7 +843,7 @@ async function vOverview(){
           b&&b.state==="learning"?h("div",null,h("div",{class:"progress"},h("i",{style:"width:"+pct+"%"})),h("div",{class:"s mut"},T("fine prevista: ")+ts(b.ends_at))):null);}))),
       h("div",{class:"card"},h("h3",null,T("Modello linguistico")),
         h("p",null,o.llm.usable?h("span",{style:"color:var(--ok)"},T("Attivo - analisi e report AI disponibili.")):h("span",{class:"mut"},T("Non configurato (llm.enabled: false): analisi e sintesi AI non disponibili."))),
-        h("p",{class:"mut"},T("Le analisi mirate si lanciano dalla scheda di un finding o dalla scheda \"Analisi AI\".")))));
+        h("p",{class:"mut"},T("Le analisi mirate e le domande si lanciano dalla scheda di un finding o dalla scheda \"Assistente AI\".")))));
 }
 
 /* ---------- finding ---------- */
@@ -673,40 +862,123 @@ async function vFindings(){
       sel("severity",[["",T("ogni gravita'")],["low",T("da basso")],["medium",T("da medio")],["high",T("da alto")],["critical",T("solo critici")]]),
       sel("status",[["open",T("aperti")],["resolved",T("risolti")],["accepted",T("accettati")],["all",T("tutti")]]),
       sel("target",targets),
-      sel("collector",[["",T("ogni collector")],...["processes","network","users","logs","persistence","system","files","integrity","packages","vulns"].map(c=>[c,c])]),
+      sel("collector",[["",T("ogni collector")],...["processes","network","users","logs","persistence","system","files","integrity","packages","vulns","containers","hardening","correlation","dns","mailhdr"].map(c=>[c,c])]),
       sel("vulns",[["no",T("senza CVE")],["",T("con CVE")]])),
     h("div",{class:"row",style:"margin-bottom:10px"},h("span",{class:"mut"},d.total+T(" risultati")+(d.total>d.items.length?T(" (primi ")+d.items.length+")":"")),h("span",{class:"sp"}),
-      fq.status==="accepted"?h("button",{class:"btn sec",id:"reobtn",onclick:()=>reopenSelected()},T("Riapri i selezionati")):h("button",{class:"btn sec",id:"accbtn",disabled:!selected.size,onclick:()=>acceptDialog([...selected])},T("Accetta come normali i selezionati (")+selected.size+")"),
-      overview.llm.usable?h("button",{class:"btn sec",id:"selbtn",disabled:!selected.size,onclick:()=>analyzeDialog([...selected])},T("Analizza con AI i selezionati (")+selected.size+")"):null),
+      !canAct()?null:fq.status==="accepted"?h("button",{class:"btn sec",id:"reobtn",onclick:()=>reopenSelected()},T("Riapri i selezionati")):h("button",{class:"btn sec",id:"accbtn",disabled:!selected.size,onclick:()=>acceptDialog([...selected])},T("Accetta come normali i selezionati (")+selected.size+")"),
+      overview.llm.usable&&canAct()?h("button",{class:"btn sec",id:"selbtn",disabled:!selected.size,onclick:()=>analyzeDialog([...selected])},T("Analizza con AI i selezionati (")+selected.size+")"):null),
     h("div",{class:"card"},d.items.length?h("div",{class:"list"},d.items.map(f=>findingRow(f,{select:true}))):h("p",{class:"mut"},T("Nessun risultato."))));
 }
 
 /* ---------- vulnerabilita' ---------- */
-let vq={q:"",only:"",target:""};
+let vq={q:"",only:"",target:"",band:"",package:"",limit:600};
 async function vVulns(){
-  const p=new URLSearchParams();for(const[k,v]of Object.entries(vq))if(v)p.set(k,v);p.set("limit","600");
+  const p=new URLSearchParams();for(const[k,v]of Object.entries(vq))if(v)p.set(k,v);p.set("limit",String(vq.limit));
   const d=await api("/api/vulns?"+p);const o=overview;
   const apply=()=>show("vulns",true);
-  const groups=new Map();
-  for(const v of d.items){const k=v.target+" / "+v.package+" "+v.installed;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(v);}
+  const packs=vPackGroups(d.items);
   return h("div",null,h("h2",null,T("Vulnerabilita' del software installato")),
     h("div",{class:"grid kpis",style:"margin-bottom:14px"},kpi(o.vulns.total,T("aperte")),kpi(o.vulns.kev,T("sfruttate (KEV)"),o.vulns.kev?4:null),kpi(o.vulns.by_band.critical,T("CVSS critico"),o.vulns.by_band.critical?4:null),kpi(o.vulns.by_band.high,T("CVSS alto"),3),kpi(o.vulns.with_fix,T("con correzione"))),
     h("div",{class:"filters"},
       h("input",{type:"search",placeholder:T("Cerca CVE, pacchetto, descrizione"),value:vq.q,onchange:e=>{vq.q=e.target.value;apply();}}),
       h("select",{onchange:e=>{vq.only=e.target.value;apply();}},[["",T("tutte")],["kev",T("solo sfruttate")],["recent",T("solo nuove")],["fix",T("con correzione")],["exposed",T("solo in ascolto in rete")]].map(([v,l])=>h("option",{value:v,selected:vq.only===v},l))),
+      h("select",{onchange:e=>{vq.band=e.target.value;apply();}},[["",T("ogni gravita'")],["kev",T("sfruttate")],["critical",T("critica (CVSS 9 o piu')")],["high",T("alta (CVSS 7-8.9)")],["medium",T("media (CVSS 4-6.9)")],["low",T("bassa (CVSS sotto 4)")],["unscored",T("senza punteggio")]].map(([v,l])=>h("option",{value:v,selected:vq.band===v},l))),
+      h("input",{type:"search",placeholder:T("Pacchetto (es. php, openssl)"),value:vq.package,onchange:e=>{vq.package=e.target.value;apply();}}),
       h("select",{onchange:e=>{vq.target=e.target.value;apply();}},[["",T("tutti i target")],...o.targets.map(t=>[t.name,t.name])].map(([v,l])=>h("option",{value:v,selected:vq.target===v},l)))),
-    h("div",{class:"mut",style:"margin-bottom:8px"},d.total+T(" risultati")+(d.total>d.items.length?T(" (primi ")+d.items.length+T(", le piu' gravi)"):"")),
-    h("div",{class:"card scroll"},d.items.length?[...groups].map(([k,list])=>h("div",{style:"margin-bottom:14px"},h("b",null,k),
-      h("table",null,h("thead",null,h("tr",null,[T("Priorita'"),"CVE","CVSS","EPSS",T("Raggiungibilita'"),T("Stato"),"CWE",T("Correzione")].map(x=>h("th",null,x)))),
-        h("tbody",null,list.map(v=>h("tr",{style:"cursor:pointer",onclick:()=>openFinding(v.id)},
-          h("td",null,v.priority==null?"-":h("b",{style:"color:"+(v.priority>=80?SEVCOL[4]:v.priority>=60?SEVCOL[3]:v.priority>=40?SEVCOL[2]:SEVCOL[1])},v.priority)),
-          h("td",{class:"mono"},v.cve),
-          h("td",null,v.cvss==null?T("n/d"):h("b",{style:"color:"+(v.cvss>=9?SEVCOL[4]:v.cvss>=7?SEVCOL[3]:v.cvss>=4?SEVCOL[2]:SEVCOL[1])},v.cvss.toFixed(1))),
-          h("td",null,v.epss==null?"-":(v.epss*100).toFixed(v.epss>=0.1?0:1)+"%"),
-          h("td",null,v.exposure==="listening"?chip(T("in ascolto: ")+(v.ports||[]).join(", "),"kev"):v.exposure==="listening_local"?chip(T("in ascolto (locale)")):v.exposure==="running"?chip(T("in esecuzione")):"-",v.reboot_pending?chip(T("riavvio in attesa")):null),
-          h("td",null,v.kev?chip(T("sfruttata"),"kev"):null,v.recent?chip(T("nuova"),"new"):null,v.low_confidence?chip(T("da verificare")):null),
-          h("td",null,v.cwes.map(c=>chip(c.id+(c.name?" "+c.name:"")))),
-          h("td",{class:"mono"},v.fixed||T("nessuna nota")))))))) :h("p",{class:"mut"},T("Nessuna vulnerabilita' con questi filtri."))));
+    ...(d.coverage||[]).filter(c=>c.matches>c.listed).map(c=>h("div",{class:"mut",style:"margin-bottom:6px"},c.target+": "+c.listed+T(" elencate su ")+c.matches+T(" trovate")+" - "+(c.matches-c.listed-c.dropped_by_cap)+T(" sotto la soglia di punteggio (min_cvss ")+c.min_cvss+")"+(c.dropped_by_cap?", "+c.dropped_by_cap+T(" oltre il limite max_listed (")+c.max_listed+")":"")+".")),
+    d.items.length?vCharts(packs,d):null,
+    h("div",{class:"mut",style:"margin-bottom:8px"},d.total+T(" risultati")+(d.total>d.items.length?T(" (primi ")+d.items.length+T(", le piu' gravi) "):""),
+      d.total>d.items.length?h("button",{class:"btn sec",style:"margin-left:8px",onclick:()=>{vq.limit+=600;apply();}},T("Mostra altri")):null),
+    d.items.length?vPackages(packs):h("div",{class:"card"},h("p",{class:"mut"},T("Nessuna vulnerabilita' con questi filtri."))));
+}
+
+/* ---------- vulnerabilita': una riga per pacchetto ---------- */
+const VBANDS=[["critical","var(--s4)"],["high","var(--s3)"],["medium","var(--s2)"],["low","var(--s1)"],["unscored","var(--s0)"]];
+const vOpen=new Set();
+function vBand(v){return v.cvss==null?"unscored":v.cvss>=9?"critical":v.cvss>=7?"high":v.cvss>=4?"medium":"low";}
+function vBandName(k){return {critical:T("critica"),high:T("alta"),medium:T("media"),low:T("bassa"),unscored:T("senza punteggio")}[k];}
+function vPrio(p){return p==null?"-":h("b",{style:"color:"+(p>=80?SEVCOL[4]:p>=60?SEVCOL[3]:p>=40?SEVCOL[2]:SEVCOL[1])},p);}
+function vCvss(c){return c==null?T("n/d"):h("b",{style:"color:"+(c>=9?SEVCOL[4]:c>=7?SEVCOL[3]:c>=4?SEVCOL[2]:SEVCOL[1])},c.toFixed(1));}
+function vPackGroups(items){
+  const m=new Map();
+  for(const v of items){
+    const k=v.target+" / "+v.package+" "+v.installed;
+    let g=m.get(k);
+    if(!g){g={key:k,target:v.target,package:v.package,installed:v.installed,items:[],bands:{},kev:0,recent:0,fix:0,verify:0,maxCvss:null,maxPrio:-1,listening:null,ports:[],reboot:false,fixes:{}};m.set(k,g);}
+    g.items.push(v);
+    const b=vBand(v);g.bands[b]=(g.bands[b]||0)+1;
+    if(v.kev)g.kev++;if(v.recent)g.recent++;if(v.low_confidence)g.verify++;if(v.reboot_pending)g.reboot=true;
+    if(v.fixed){g.fix++;g.fixes[v.fixed]=(g.fixes[v.fixed]||0)+1;}
+    if(v.cvss!=null&&(g.maxCvss==null||v.cvss>g.maxCvss))g.maxCvss=v.cvss;
+    if(v.priority!=null&&v.priority>g.maxPrio)g.maxPrio=v.priority;
+    if(v.exposure==="listening"){g.listening="listening";for(const x of v.ports||[])if(!g.ports.includes(x))g.ports.push(x);}
+    else if(!g.listening&&(v.exposure==="listening_local"||v.exposure==="running"))g.listening=v.exposure;
+  }
+  return [...m.values()].sort((a,b)=>(b.kev>0)-(a.kev>0)||(b.listening==="listening")-(a.listening==="listening")||b.maxPrio-a.maxPrio||(b.maxCvss||0)-(a.maxCvss||0)||b.items.length-a.items.length);
+}
+function vMiniBar(g){
+  const tot=g.items.length||1;
+  return h("div",{class:"minibar",title:VBANDS.map(([k])=>g.bands[k]?vBandName(k)+": "+g.bands[k]:null).filter(Boolean).join(", ")},
+    VBANDS.map(([k,c])=>g.bands[k]?h("i",{style:"width:"+(100*g.bands[k]/tot)+"%;background:"+c}):null));
+}
+function vPackRow(g,multiTarget){
+  const bestFix=Object.entries(g.fixes).sort((a,b)=>b[1]-a[1])[0];
+  const body=h("div",{class:"pkgbody"+(vOpen.has(g.key)?"":" hide")},
+    h("div",{class:"scroll"},h("table",null,h("thead",null,h("tr",null,[T("Priorita'"),"CVE","CVSS","EPSS",T("Raggiungibilita'"),T("Stato"),"CWE",T("Correzione")].map(x=>h("th",null,x)))),
+      h("tbody",null,g.items.map(v=>h("tr",{style:"cursor:pointer",onclick:()=>openFinding(v.id)},
+        h("td",null,vPrio(v.priority)),
+        h("td",{class:"mono"},v.cve),
+        h("td",null,vCvss(v.cvss)),
+        h("td",null,v.epss==null?"-":(v.epss*100).toFixed(v.epss>=0.1?0:1)+"%"),
+        h("td",null,v.exposure==="listening"?chip(T("in ascolto: ")+(v.ports||[]).join(", "),"kev"):v.exposure==="listening_local"?chip(T("in ascolto (locale)")):v.exposure==="running"?chip(T("in esecuzione")):"-",v.reboot_pending?chip(T("riavvio in attesa")):null),
+        h("td",null,v.kev?chip(T("sfruttata"),"kev"):null,v.recent?chip(T("nuova"),"new"):null,v.low_confidence?chip(T("da verificare")):null),
+        h("td",null,v.cwes.map(c=>chip(c.id+(c.name?" "+c.name:"")))),
+        h("td",{class:"mono"},v.fixed||T("nessuna nota"))))))));
+  const caret=h("span",{class:"caret"},"\u25B8");
+  const wrap=h("div",{class:"pkg"+(vOpen.has(g.key)?" open":"")+(g.kev?" hot":"")});
+  const head=h("button",{class:"pkghead","aria-expanded":vOpen.has(g.key)?"true":"false",onclick:()=>{
+    const o=!vOpen.has(g.key);o?vOpen.add(g.key):vOpen.delete(g.key);
+    wrap.classList.toggle("open",o);body.classList.toggle("hide",!o);head.setAttribute("aria-expanded",o?"true":"false");}},
+    caret,
+    h("span",{class:"pname"},h("b",null,g.package)," ",h("span",{class:"mono mut"},g.installed),multiTarget?h("span",{class:"mut"}," \u00B7 "+g.target):null),
+    h("span",{class:"pcount"},h("b",null,g.items.length)," CVE"),
+    vMiniBar(g),
+    h("span",{class:"pchips"},
+      g.kev?chip(g.kev+" "+T("sfruttate"),"kev"):null,
+      g.listening==="listening"?chip(T("in ascolto: ")+g.ports.slice(0,3).join(", "),"kev"):null,
+      g.recent?chip(g.recent+" "+T("nuove"),"new"):null,
+      g.verify?chip(g.verify+" "+T("da verificare")):null,
+      g.reboot?chip(T("riavvio in attesa")):null),
+    h("span",{class:"pmax"},h("span",{class:"mut"},"CVSS max "),vCvss(g.maxCvss)),
+    h("span",{class:"pfix"},bestFix?h("span",null,h("span",{class:"mut"},T("correzione: ")),h("span",{class:"mono"},bestFix[0]),g.fix<g.items.length?h("span",{class:"mut"}," ("+g.fix+"/"+g.items.length+")"):null):h("span",{class:"mut"},T("nessuna correzione nota"))));
+  wrap.append(head,body);
+  wrap._body=body;
+  return wrap;
+}
+function vPackages(packs){
+  const multi=new Set(packs.map(g=>g.target)).size>1;
+  const rows=packs.map(g=>vPackRow(g,multi));
+  const setAll=o=>{packs.forEach(g=>o?vOpen.add(g.key):vOpen.delete(g.key));rows.forEach(r=>{r.classList.toggle("open",o);r._body.classList.toggle("hide",!o);r.firstChild.setAttribute("aria-expanded",o?"true":"false");});};
+  if(packs.length<=3)setAll(true);
+  return h("div",null,
+    h("div",{class:"row",style:"margin-bottom:8px"},h("b",null,packs.length+T(" pacchetti")),h("span",{class:"sp"}),
+      h("button",{class:"btn sec",onclick:()=>setAll(true)},T("Espandi tutti")),h("button",{class:"btn sec",onclick:()=>setAll(false)},T("Comprimi tutti"))),
+    h("div",{class:"pkglist"},rows));
+}
+function vCharts(packs,d){
+  const tot={};for(const g of packs)for(const[k,n]of Object.entries(g.bands))tot[k]=(tot[k]||0)+n;
+  const all=VBANDS.reduce((a,[k])=>a+(tot[k]||0),0)||1;
+  const top=packs.slice().sort((a,b)=>b.items.length-a.items.length).slice(0,6);
+  const mx=top.length?top[0].items.length:1;
+  return h("div",{class:"grid two",style:"margin-bottom:14px"},
+    h("div",{class:"card"},h("h3",null,T("Per gravita' (CVSS), risultati mostrati")),
+      h("div",{class:"vdist"},VBANDS.map(([k,c])=>{const n=tot[k]||0;return h("div",{class:"vrow"},h("span",{class:"vlab"},vBandName(k)),h("span",{class:"vtrack"},h("i",{style:"width:"+(100*n/all)+"%;background:"+c})),h("b",{class:"vnum"},n));})),
+      packs.some(g=>g.kev)?h("div",{class:"mut",style:"margin-top:8px"},chip(packs.reduce((a,g)=>a+g.kev,0)+" "+T("sfruttate"),"kev")," ",T("in ")+packs.filter(g=>g.kev).length+(packs.filter(g=>g.kev).length===1?T(" pacchetto"):T(" pacchetti"))):null),
+    h("div",{class:"card"},h("h3",null,T("Pacchetti con piu' CVE")),
+      h("div",{class:"vdist"},top.map(g=>h("div",{class:"vrow vlink",title:T("Apri l'elenco"),onclick:()=>{vOpen.add(g.key);show("vulns",true).then(()=>{const e=[...document.querySelectorAll(".pkg")].find(x=>x.querySelector(".pname b")&&x.querySelector(".pname b").textContent===g.package&&x.textContent.includes(g.installed));if(e)e.scrollIntoView({block:"center"});});}},
+        h("span",{class:"vlab mono"},g.package),
+        h("span",{class:"vtrack stack",style:"width:"+(100*g.items.length/mx)+"%"},VBANDS.map(([k,c])=>g.bands[k]?h("i",{style:"width:"+(100*g.bands[k]/g.items.length)+"%;background:"+c}):null)),
+        h("b",{class:"vnum"},g.items.length))))));
 }
 
 /* ---------- dettaglio finding ---------- */
@@ -770,6 +1042,7 @@ async function openFinding(id){
       f.tags.length?[h("dt",null,"Tag"),h("dd",null,f.tags.map(c=>chip(c)))]:null),
     f.evidence&&f.evidence.explained_by?h("div",{class:"ai"},h("b",null,T("Probabilmente spiegato da un aggiornamento: ")),f.evidence.explained_by.package+" "+(f.evidence.explained_by.old_version?f.evidence.explained_by.old_version+" -> ":"")+f.evidence.explained_by.new_version+" ("+ts(f.evidence.explained_by.changed_at)+")"):null,
     f.incident_id?h("p",null,h("button",{class:"btn sec",onclick:()=>openIncident(f.incident_id)},T("Fa parte dell'incidente")+" #"+f.incident_id)):null,
+    (()=>{const ip=f.evidence&&["src_ip","remote_addr","origin_ip"].map(k=>f.evidence[k]).find(v=>typeof v==="string"&&/^[0-9a-fA-F:.]+$/.test(v)&&/[.:]/.test(v));return ip?h("p",null,h("button",{class:"btn sec",onclick:()=>openAddress(ip)},T("Scheda dell'indirizzo ")+ip)):null;})(),
     f.description?h("p",null,f.description):null,
     f.remediation?h("div",null,h("b",null,T("Come rimediare")),h("p",{style:"margin-top:4px"},f.remediation)):null,
     f.drift.length?h("div",null,h("b",null,T("Non presente nella baseline")),f.drift.map(d=>h("div",null,chip(d.facet),h("span",{class:"mono"},d.key)))):null),
@@ -778,11 +1051,11 @@ async function openFinding(id){
     f.status==="accepted"?h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Accettato come normale")),
       h("p",null,f.acceptance?ts(f.acceptance.accepted_at)+(f.acceptance.expires_at?T(", si riapre il ")+ts(f.acceptance.expires_at):T(", per sempre")):""),
       f.acceptance&&f.acceptance.note?h("p",{style:"white-space:pre-line"},h("b",null,T("Motivo: ")),f.acceptance.note):null,
-      h("p",null,h("button",{class:"btn sec",onclick:()=>reopenIds([f.id],()=>openFinding(f.id))},T("Riapri")))):
-    h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Decisione")),
+      canAct()?h("p",null,h("button",{class:"btn sec",onclick:()=>reopenIds([f.id],()=>openFinding(f.id))},T("Riapri"))):null):
+    !canAct()?null:h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Decisione")),
       h("p",{class:"mut"},T("E' un comportamento atteso su questa macchina? Accettalo come normale e non verra' piu' segnalato.")),
       h("p",null,h("button",{class:"btn sec",onclick:()=>acceptDialog([f.id],()=>openFinding(f.id))},T("Accetta come normale...")))),
-    overview.llm.usable?h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Analisi mirata con l'AI")),
+    overview.llm.usable&&canAct()?h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Analisi mirata con l'AI")),
       h("textarea",{id:"q1",placeholder:T("Domanda facoltativa, es. \"Questo processo e' compatibile con un'attivita' di backup?\"")}),
       h("p",null,h("button",{class:"btn",onclick:()=>runAnalysis({ids:[f.id],question:$("q1").value},out,()=>openFinding(f.id))},T("Analizza")))):null,
     out];
@@ -814,19 +1087,208 @@ function analyzeDialog(ids){
     h("textarea",{id:"q2",placeholder:T("Domanda facoltativa per l'analista AI")}),
     h("p",null,h("button",{class:"btn",onclick:()=>runAnalysis({ids,question:$("q2").value},out)},T("Avvia")))),out]);
 }
-async function vAi(){
-  if(!overview.llm.usable)return h("div",{class:"card"},h("h2",null,T("Analisi AI")),h("p",{class:"mut"},T("Il modello non e' configurato (llm.enabled: false).")));
+function analysisPanel(){
   const out=h("div");
   const target=h("select",null,[["",T("tutti i target")],...overview.targets.map(t=>[t.name,t.name])].map(([v,l])=>h("option",{value:v},l)));
   const coll=h("select",null,[["",T("ogni collector")],...["processes","network","users","logs","persistence","system","files","integrity","vulns"].map(c=>[c,c])].map(([v,l])=>h("option",{value:v},l)));
   const sev=h("select",null,[["low",T("da basso")],["medium",T("da medio")],["high",T("da alto")],["critical",T("solo critici")]].map(([v,l])=>h("option",{value:v,selected:v==="medium"},l)));
   const q=h("textarea",{placeholder:T("Es. \"Ci sono segni di movimento laterale?\" - \"Riassumi cosa e' cambiato su web01 nelle porte esposte\" - \"Quali di questi finding sono probabilmente falsi positivi?\"")});
-  return h("div",null,h("h2",null,T("Analisi mirata con l'AI")),
+  return h("div",null,
     h("div",{class:"card"},
       h("p",{class:"mut"},T("Scegli quali finding aperti sottoporre al modello (fino a 24, i piu' gravi per primi) e, se vuoi, fai una domanda. La risposta compare qui sotto e le valutazioni vengono salvate con i finding.")),
       h("div",{class:"filters"},target,coll,sev),q,
       h("p",null,h("button",{class:"btn",onclick:()=>runAnalysis({filter:{target:target.value,collector:coll.value,min_severity:sev.value},question:q.value},out)},T("Avvia analisi")))),
     out);
+}
+
+/* ---------- linea del tempo, scheda indirizzo, relazioni ---------- */
+const SVGNS="http://www.w3.org/2000/svg";
+function sv(tag,attrs,...kids){
+  const e=document.createElementNS(SVGNS,tag);
+  if(attrs)for(const[k,v]of Object.entries(attrs)){if(v==null||v===false)continue;if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v);}
+  for(const c of kids.flat(Infinity)){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)));}
+  return e;
+}
+const ASVC={ssh:["SSH","var(--v1)"],web:["Web","var(--v3)"],mail:[T("Posta"),"var(--v2)"],db:["Database","var(--v4)"],dns:["DNS","#0891b2"],weblogin:[T("Login web"),"#db2777"],outbound:[T("Connessione in uscita"),"var(--s4)"]};
+const asvcName=k=>(ASVC[k]||[k||"-"])[0];
+const asvcCol=k=>(ASVC[k]||[0,"var(--s0)"])[1];
+const WHYIT={
+  success_after_failures:T("Ha ottenuto un accesso riuscito dopo molti tentativi falliti: l'account va considerato compromesso."),
+  listed_success:T("E' in una lista pubblica di attaccanti e ha ottenuto un accesso riuscito: l'account va considerato compromesso."),
+  listed:T("E' in una lista pubblica di attaccanti noti: ogni suo contatto va considerato ostile."),
+  persistent:T("Insiste con molti tentativi falliti."),
+  probing:T("Ha sondato le macchine: nessun accesso riuscito registrato.")};
+function ipLink(ip,cls){return h("a",{class:"iplink mono "+(cls||""),href:"#",title:T("Apri la scheda dell'indirizzo"),onclick:e=>{e.preventDefault();e.stopPropagation();openAddress(ip);}},ip);}
+
+// Eventi su una linea del tempo: una corsia per macchina (o altro), un simbolo per tipo, colore = gravita'.
+// events: [{ts, lane, kind: finding|contact|incident|end, sev: 0-4, label, onclick}]
+function timelineChart(events,opt){
+  opt=opt||{};
+  events=events.filter(e=>e.ts>0).sort((a,b)=>a.ts-b.ts);
+  if(!events.length)return h("div",{class:"svcnone"},T("Nessun evento da mostrare."));
+  const lanes=[...new Set(events.map(e=>e.lane))];
+  const W=opt.width||900,L=opt.left||150,R=24,TOP=26;
+  let lo=events[0].ts,hi=events[events.length-1].ts;
+  if(hi-lo<3600){const m=(lo+hi)/2;lo=m-1800;hi=m+1800;}
+  const pad=(hi-lo)*.04;lo-=pad;hi+=pad;
+  const X=t=>L+(W-L-R)*(t-lo)/(hi-lo);
+  const rowsOf={};
+  for(const lane of lanes){const last=[];for(const e of events.filter(x=>x.lane===lane)){const x=X(e.ts);let r=0;while(r<last.length&&x-last[r]<13)r++;last[r]=x;e._r=r;e._x=x;}rowsOf[lane]=Math.max(1,last.length);}
+  let y=TOP;const laneY={};
+  for(const lane of lanes){laneY[lane]=y;y+=26+(rowsOf[lane]-1)*14;}
+  const H=y+8;
+  const loc=LANG==="en"?"en-GB":"it-IT";
+  const span=hi-lo;
+  const fmt=t=>new Date(t*1000).toLocaleString(loc,span>2*86400?{day:"2-digit",month:"2-digit"}:{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  const ticks=[0,1,2,3,4,5].map(i=>lo+span*i/5);
+  const col=e=>e.kind==="finding"||e.kind==="incident"?SEVCOL[e.sev==null?2:e.sev]:"var(--mut)";
+  const mark=e=>{
+    const cy=laneY[e.lane]+13+e._r*14,c="fill:"+col(e);
+    const tip=sv("title",null,ts(e.ts)+" - "+e.label);
+    const common={style:c+(e.onclick?";cursor:pointer":""),onclick:e.onclick||null};
+    if(e.kind==="incident")return sv("rect",{x:e._x-5,y:cy-5,width:10,height:10,rx:2,...common},tip);
+    if(e.kind==="contact")return sv("polygon",{points:(e._x)+","+(cy-6)+" "+(e._x+6)+","+cy+" "+(e._x)+","+(cy+6)+" "+(e._x-6)+","+cy,...common},tip);
+    if(e.kind==="end")return sv("circle",{cx:e._x,cy,r:3,style:"fill:var(--line);stroke:var(--mut)"},tip);
+    return sv("circle",{cx:e._x,cy,r:5.5,...common},tip);
+  };
+  const svg=sv("svg",{viewBox:"0 0 "+W+" "+H,role:"img","aria-label":opt.label||T("Linea del tempo"),style:"width:100%;min-width:"+Math.min(W,600)+"px;height:auto;display:block"},
+    lanes.map(l=>sv("g",null,
+      sv("rect",{x:0,y:laneY[l],width:W,height:26+(rowsOf[l]-1)*14,style:"fill:var(--panel2)",opacity:.0}),
+      sv("line",{x1:L,x2:W-R,y1:laneY[l]+13,y2:laneY[l]+13,style:"stroke:var(--line)","stroke-dasharray":"2 4"}),
+      sv("text",{x:6,y:laneY[l]+17,style:"fill:var(--txt);font-size:12px;font-weight:600"},l.length>22?l.slice(0,21)+"…":l))),
+    ticks.map(t=>sv("g",null,sv("line",{x1:X(t),x2:X(t),y1:TOP-6,y2:H-6,style:"stroke:var(--line)"}),sv("text",{x:X(t),y:14,"text-anchor":"middle",style:"fill:var(--mut);font-size:10.5px"},fmt(t)))),
+    events.map(mark));
+  return h("div",null,h("div",{class:"scroll"},svg),
+    h("div",{class:"legend"},
+      h("span",null,sv("svg",{width:12,height:12,viewBox:"0 0 12 12",style:"vertical-align:-2px;margin-right:5px"},sv("circle",{cx:6,cy:6,r:5,style:"fill:var(--s3)"})),T("finding (colore = gravita')")),
+      opt.contacts?h("span",null,sv("svg",{width:12,height:12,viewBox:"0 0 12 12",style:"vertical-align:-2px;margin-right:5px"},sv("polygon",{points:"6,0 12,6 6,12 0,6",style:"fill:var(--mut)"})),T("primo contatto")):null,
+      opt.incidents?h("span",null,sv("svg",{width:12,height:12,viewBox:"0 0 12 12",style:"vertical-align:-2px;margin-right:5px"},sv("rect",{x:1,y:1,width:10,height:10,rx:2,style:"fill:var(--acc)"})),T("incidente")):null));
+}
+
+function addrCopyCmd(ip){return ip.includes(":")?"nft add rule inet filter input ip6 saddr "+ip+" drop":"nft add rule inet filter input ip saddr "+ip+" drop";}
+async function openAddress(ip,days){
+  days=days||30;
+  openDrawer([h("p",{class:"mut"},h("span",{class:"spin"}),T("Caricamento..."))]);
+  let a;try{a=await api("/api/address?"+new URLSearchParams({ip,days}));}catch(e){if(e.message!=="401")openDrawer([h("div",{class:"err"},e.message)]);return;}
+  const svcs=Object.entries(a.services).sort((x,y)=>(y[1].fail+y[1].ok+y[1].other)-(x[1].fail+x[1].ok+x[1].other));
+  const maxS=Math.max(1,...svcs.map(([,v])=>v.fail+v.ok+v.other));
+  const dayList=[...new Set(a.daily.map(x=>x.day))].sort();
+  const dayTot=day=>a.daily.filter(x=>x.day===day).reduce((s,x)=>s+x.fail+x.ok+x.other,0);
+  const maxD=Math.max(1,...dayList.map(dayTot));
+  const every=dayList.length>14?Math.ceil(dayList.length/10):1;
+  const events=a.events.map(e=>({ts:e.ts,lane:e.target||"-",kind:e.kind==="finding"?"finding":e.kind==="incident"?"incident":e.kind==="last_contact"?"end":"contact",
+    sev:e.severity?SEV.indexOf(e.severity):null,
+    label:e.kind==="finding"?e.rule+" "+e.title:e.kind==="incident"?T("Incidente")+" #"+e.incident_id+": "+e.title:(e.kind==="first_contact"?T("primo contatto"):T("ultimo contatto"))+" "+asvcName(e.service)+(e.kind==="first_contact"?" ("+e.fail+" "+T("falliti")+", "+e.ok+" "+T("riusciti")+", "+e.other+" "+T("altri")+")":""),
+    onclick:e.kind==="finding"?()=>openFinding(e.finding_id):e.kind==="incident"?()=>openIncident(e.incident_id):null}));
+  const head=h("div",{class:"card"},
+    h("div",{class:"row"},h("b",{class:"mono",style:"font-size:17px"},a.ip),h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk]),
+      a.threat?h("span",{class:"chip kev",title:T("Lista pubblica di indirizzi ostili")},T("in lista: ")+a.threat.list+" ("+a.threat.category+")"):null,
+      h("span",{class:"sp"}),
+      h("select",{onchange:e=>openAddress(a.ip,+e.target.value)},[[7,T("7 giorni")],[30,T("30 giorni")],[90,T("90 giorni")],[365,T("1 anno")]].map(([v,l])=>h("option",{value:v,selected:v===a.days},l)))),
+    a.why?h("p",{style:"margin:10px 0 0;font-weight:600"},WHYIT[a.why]):h("p",{class:"mut",style:"margin:10px 0 0"},T("Nessun comportamento ostile registrato nel periodo.")),
+    h("dl",{class:"kv",style:"margin-top:10px"},
+      h("dt",null,T("Posizione")),h("dd",null,a.local?T("rete locale / indirizzo non pubblico"):a.geo?flag(a.geo.cc)+" "+[a.geo.city,a.geo.region,a.geo.cc].filter(Boolean).join(", ")+T(" (approssimata)"):T("sconosciuta")),
+      a.network?[h("dt",null,T("Rete")),h("dd",null,h("span",{class:"mono"},"AS"+a.network.asn)," ",a.network.org,a.network.hosting?[" ",chip(T("probabile hosting / cloud"))]:null)]:null,
+      h("dt",null,T("Primo / ultimo")),h("dd",null,a.first_seen?ts(a.first_seen)+" / "+ts(a.last_seen):T("nessuna attivita' nel periodo")),
+      a.users.length?[h("dt",null,T("Utenti provati")),h("dd",{class:"mono"},a.users.join(", "))]:null),
+    h("div",{class:"row",style:"margin-top:10px"},
+      h("button",{class:"btn sec",onclick:()=>{const c=addrCopyCmd(a.ip);try{navigator.clipboard.writeText(c);toast(T("Comando copiato: controllalo prima di eseguirlo"));}catch(e){toast(c);}}},T("Copia comando di blocco (nft)")),
+      h("span",{class:"mut",style:"font-size:12px"},T("L'agente non blocca nulla: e' solo testo da usare sul firewall."))));
+  const nodes=[head];
+  if(svcs.length){
+    nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Cosa ha fatto, per servizio")),
+      svcs.map(([k,v])=>h("div",{style:"display:grid;grid-template-columns:110px 1fr;gap:10px;align-items:center;margin:7px 0"},
+        h("span",{style:"font-weight:600"},h("i",{style:"display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:"+asvcCol(k)}),asvcName(k)),
+        h("div",null,h("div",{class:"minibar"},h("i",{style:"width:"+(100*v.fail/maxS)+"%;background:var(--s2)"}),h("i",{style:"width:"+(100*v.ok/maxS)+"%;background:var(--s4)"}),h("i",{style:"width:"+(100*v.other/maxS)+"%;background:var(--s1)"})),
+          h("div",{class:"s mut",style:"font-size:12px"},v.fail+" "+T("falliti")+" - "+v.ok+" "+T("riusciti")+" - "+v.other+" "+T("altri (scansioni, richieste, eventi)"))))),
+      h("div",{class:"legend"},h("span",null,h("i",{style:"background:var(--s2)"}),T("falliti")),h("span",null,h("i",{style:"background:var(--s4)"}),T("riusciti")),h("span",null,h("i",{style:"background:var(--s1)"}),T("altri"))),
+      h("div",{style:"margin-top:8px"},h("b",null,T("Macchine toccate: ")),Object.entries(a.machines).map(([m,v])=>chip(m+" ("+(v.fail+v.ok+v.other)+")")))));
+    nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Attivita' per giorno")),
+      h("div",{class:"svcchart",role:"img","aria-label":T("Attivita' per giorno")},dayList.map(day=>
+        h("div",{class:"svccol",title:day+": "+a.daily.filter(x=>x.day===day).map(x=>asvcName(x.service)+" "+(x.fail+x.ok+x.other)).join(", ")},
+          h("div",{class:"svcstack",style:"height:"+Math.max(2,100*dayTot(day)/maxD)+"%"},a.daily.filter(x=>x.day===day).map(x=>h("i",{style:"flex:"+(x.fail+x.ok+x.other)+" 1 0;background:"+asvcCol(x.service)}))))),),
+      h("div",{class:"svcdays"},dayList.map((day,i)=>h("span",null,i%every===0?day.slice(5):""))),
+      h("div",{class:"legend"},svcs.map(([k])=>h("span",null,h("i",{style:"background:"+asvcCol(k)}),asvcName(k))))));
+  }
+  if(events.length)nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Linea del tempo")),timelineChart(events,{contacts:true,incidents:true,width:640,left:90,label:T("Linea del tempo dell'indirizzo")})));
+  if(a.web.length)nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Cosa ha chiesto al server web")),h("div",{class:"scroll"},h("table",null,
+    h("thead",null,h("tr",null,[T("Macchina"),T("Esito"),T("Richiesta"),T("Tipo"),"N"].map(x=>h("th",null,x)))),
+    h("tbody",null,a.web.map(w=>h("tr",null,h("td",null,w.target),h("td",null,w.status),h("td",{class:"mono"},w.method+" "+w.path),h("td",null,w.categories||""),h("td",null,w.count))))))));
+  if(a.incidents.length)nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Incidenti")),h("div",{class:"list"},a.incidents.map(i=>h("div",{class:"item",onclick:()=>openIncident(i.id)},badge(i.severity),
+    h("div",{class:"sp"},h("div",{class:"t"},h("span",{class:"mut"},"#"+i.id+"  "),i.title),h("div",{class:"s"},i.targets.join(", ")+(i.status!=="open"?" - "+T("risolto"):""))),h("div",{class:"s"},ago(i.last_ts)))))));
+  if(a.findings.length)nodes.push(h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Finding che nominano questo indirizzo")),h("div",{class:"list"},a.findings.map(f=>findingRow(f)))));
+  openDrawer(nodes);
+}
+
+/* ---------- relazioni: indirizzi -> servizi -> macchine ---------- */
+let gq={days:"7",target:""};
+async function vGraph(){
+  const p=new URLSearchParams({days:gq.days});if(gq.target)p.set("target",gq.target);
+  const d=await api("/api/graph?"+p);
+  const apply=()=>show("graph",true);
+  const sel=(k,opts)=>h("select",{onchange:e=>{gq[k]=e.target.value;apply();}},opts.map(([v,l])=>h("option",{value:v,selected:gq[k]===v},l)));
+  const multi=d.addresses.filter(a=>a.services>1||a.machines>1).length;
+  const head=h("div",null,h("h2",null,T("Relazioni")),
+    h("p",{class:"mut"},T("Chi attacca cosa: a sinistra gli indirizzi piu' rilevanti (prima chi e' entrato o e' in una lista pubblica, poi chi fa piu' tentativi), al centro i servizi toccati, a destra le macchine. Passa sopra un indirizzo per isolare il suo percorso, clicca per aprire la sua scheda. Una linea rossa e' un accesso riuscito dopo tentativi falliti.")),
+    h("div",{class:"grid kpis",style:"margin-bottom:14px"},kpi(d.total_addresses,T("indirizzi esterni attivi")),kpi(multi,T("su piu' servizi o macchine"),multi?3:null),
+      kpi(d.addresses.filter(a=>a.threat).length,T("in liste pubbliche"),d.addresses.some(a=>a.threat)?4:null),kpi(d.addresses.filter(a=>a.risk==="critical").length,T("accessi dopo fallimenti"),d.addresses.some(a=>a.risk==="critical")?4:null)),
+    h("div",{class:"filters"},sel("days",[["1",T("ultime 24 ore")],["7",T("ultimi 7 giorni")],["30",T("ultimi 30 giorni")],["90",T("ultimi 90 giorni")]]),
+      sel("target",[["",T("tutti i target")],...overview.targets.map(t=>[t.name,t.name])])));
+  if(!d.addresses.length)return h("div",null,head,h("div",{class:"card"},h("p",{class:"mut"},T("Nessun indirizzo esterno ha toccato le macchine nel periodo."))));
+  const svcOrder=["ssh","web","weblogin","mail","db","dns"];
+  const svcs=[...d.services].sort((a,b)=>(svcOrder.indexOf(a)<0?9:svcOrder.indexOf(a))-(svcOrder.indexOf(b)<0?9:svcOrder.indexOf(b)));
+  const machines=[...d.machines].sort((a,b)=>b.open-a.open||a.name.localeCompare(b.name));
+  const W=980,RH=32,TOP=34,xA=310,xS=590,xM=810;
+  const rows=Math.max(d.addresses.length,svcs.length,machines.length);
+  const H=TOP+rows*RH+14;
+  const yOf=(n,i)=>TOP+(rows-n)*RH/2+i*RH+RH/2-(RH/2)*0; // centred column
+  const ay={},sy={},my={};
+  d.addresses.forEach((a,i)=>ay[a.ip]=yOf(d.addresses.length,i));
+  svcs.forEach((s,i)=>sy[s]=yOf(svcs.length,i));
+  machines.forEach((m,i)=>my[m.name]=yOf(machines.length,i));
+  const w=e=>e.fail+e.ok*3+e.other/4;
+  const maxW=Math.max(1,...d.edges.map(w));
+  const width=e=>(1.2+5*Math.sqrt(w(e)/maxW)).toFixed(1);
+  const ipInfo={};d.addresses.forEach(a=>ipInfo[a.ip]=a);
+  const curve=(x1,y1,x2,y2)=>"M"+x1+","+y1+" C"+((x1+x2)/2)+","+y1+" "+((x1+x2)/2)+","+y2+" "+x2+","+y2;
+  const edgesBy={};
+  const paths=[];
+  for(const e of d.edges){
+    const red=e.ok>0&&e.fail>=3;
+    const c=red?"var(--s4)":asvcCol(e.service);
+    const mk=(x1,y1,x2,y2,part)=>{
+      const el=sv("path",{d:curve(x1,y1,x2,y2),fill:"none",style:"stroke:"+c+";stroke-width:"+width(e)+";opacity:.32","data-ip":e.ip});
+      el.appendChild(sv("title",null,e.ip+" - "+asvcName(e.service)+" - "+e.target+": "+e.fail+" "+T("falliti")+", "+e.ok+" "+T("riusciti")+", "+e.other+" "+T("altri")));
+      (edgesBy[e.ip]=edgesBy[e.ip]||[]).push(el);paths.push(el);
+    };
+    mk(xA+8,ay[e.ip],xS-8,sy[e.service]);
+    mk(xS+8,sy[e.service],xM-8,my[e.target]);
+  }
+  const hot=(ip,on)=>{paths.forEach(p=>{const mine=p.getAttribute("data-ip")===ip;p.style.opacity=on?(mine?".95":".07"):".32";});};
+  const svg=sv("svg",{viewBox:"0 0 "+W+" "+H,role:"img","aria-label":T("Relazioni tra indirizzi, servizi e macchine"),style:"width:100%;min-width:760px;height:auto;display:block"},
+    sv("text",{x:xA,y:18,"text-anchor":"end",style:"fill:var(--mut);font-size:11px;text-transform:uppercase"},T("Indirizzi")),
+    sv("text",{x:xS,y:18,"text-anchor":"middle",style:"fill:var(--mut);font-size:11px;text-transform:uppercase"},T("Servizi")),
+    sv("text",{x:xM,y:18,style:"fill:var(--mut);font-size:11px;text-transform:uppercase"},T("Macchine")),
+    paths,
+    svcs.map(s=>sv("g",null,sv("rect",{x:xS-46,y:sy[s]-11,width:92,height:22,rx:6,style:"fill:var(--panel);stroke:"+asvcCol(s)+";stroke-width:2"}),
+      sv("text",{x:xS,y:sy[s]+4,"text-anchor":"middle",style:"fill:var(--txt);font-size:12px;font-weight:700"},asvcName(s)))),
+    machines.map(m=>sv("g",null,sv("rect",{x:xM-8,y:my[m.name]-12,width:160,height:24,rx:6,style:"fill:var(--panel);stroke:"+(m.open?"var(--s3)":"var(--line)")+";stroke-width:2;cursor:pointer",onclick:()=>{fq.q="";fq.target=m.name;fq.status="open";show("findings");}}),
+      sv("text",{x:xM,y:my[m.name]+4,style:"fill:var(--txt);font-size:12px;font-weight:700;pointer-events:none"},m.name.length>16?m.name.slice(0,15)+"…":m.name),
+      m.open?sv("text",{x:xM+148,y:my[m.name]+4,"text-anchor":"end",style:"fill:var(--s3);font-size:11px;pointer-events:none"},m.open+" "+T("aperti")):null)),
+    d.addresses.map(a=>sv("g",{style:"cursor:pointer",onmouseenter:()=>hot(a.ip,true),onmouseleave:()=>hot(a.ip,false),onclick:()=>openAddress(a.ip)},
+      sv("title",null,a.ip+(a.threat?" - "+a.threat.list:"")+(a.org?" - "+a.org:"")),
+      sv("rect",{x:6,y:ay[a.ip]-13,width:xA-6,height:26,rx:6,style:"fill:var(--panel);stroke:var(--line)"}),
+      sv("circle",{cx:20,cy:ay[a.ip],r:6,style:"fill:"+RISKCOL[a.risk]}),
+      sv("text",{x:34,y:ay[a.ip]+4,style:"fill:var(--txt);font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace"},a.ip),
+      sv("text",{x:xA-6,y:ay[a.ip]+4,"text-anchor":"end",style:"fill:var(--mut);font-size:10.5px"},[a.threat?"⚠ "+a.threat.list:"",a.cc||"",a.hosting?"hosting":""].filter(Boolean).join(" ").slice(0,28)))));
+  return h("div",null,head,h("div",{class:"card"},h("div",{class:"scroll"},svg),
+    h("div",{class:"legend"},svcs.map(s=>h("span",null,h("i",{style:"background:"+asvcCol(s)}),asvcName(s))),
+      h("span",null,h("i",{style:"background:var(--s4)"}),T("accesso riuscito dopo fallimenti")),
+      h("span",null,"⚠ ",T("in una lista pubblica")),
+      h("span",null,T("spessore = quantita' di attivita'")))),
+    d.incidents.length?h("div",{class:"card",style:"margin-top:14px"},h("h3",null,T("Incidenti aperti che coinvolgono questi indirizzi")),
+      h("div",{class:"list"},d.incidents.map(i=>h("div",{class:"item",onclick:()=>openIncident(i.id)},badge(i.severity),h("div",{class:"sp"},h("div",{class:"t"},"#"+i.id+" "+i.title),h("div",{class:"s mono"},i.ip)))))):null,
+    h("div",{class:"mut",style:"font-size:12px;margin:8px 2px"},T("Mostra al massimo 24 indirizzi per volta. Dati dai log gia' letti dall'agente: nessuna sonda, nessun traffico aggiuntivo.")));
 }
 
 /* ---------- impostazioni ---------- */
@@ -946,6 +1408,9 @@ async function vSettings(){
         h("div",{class:"row",style:"margin-top:12px"},
           h("button",{class:"btn sec",disabled:!s.exclusions.length,onclick:()=>exportExclusions(s)},T("Esporta (JSON)")),
           h("button",{class:"btn sec",onclick:()=>file.click()},T("Importa (JSON)")),file)),
+      h("div",{class:"card"},h("h3",null,T("Accessi alla console")),
+        h("p",{class:"mut",style:"margin:0 0 10px"},T("Oltre al token dell'amministratore puoi creare utenti con nome e password, in sola lettura o operatori, e limitarli ad alcune macchine.")),
+        h("a",{class:"btn sec",href:"/admin",style:"text-decoration:none;display:inline-block"},T("Gestisci gli utenti"))),
       pauseCard(s),prefsCard(),infoCard(s),
       h("div",{class:"card dangercard"},h("h3",{style:"color:var(--s4)"},T("Zona pericolosa")),
         h("p",null,h("b",null,T("Reset totale")),T(": cancella tutto cio' che l'agente ha imparato e trovato (finding, baseline, storico, mappa, incidenti) per ricominciare da zero. Prima salva una copia del database. Richiede una doppia conferma.")),
@@ -977,7 +1442,7 @@ function resetDialog(s){
       body=h("div",{class:"body"},
         h("p",null,T("Stai per cancellare tutto cio' che questa installazione ha imparato e trovato, per ricominciare da zero.")),
         list.length?h("ul",{class:"del"},list.map(([k,l])=>h("li",null,h("b",null,rows[k])," ",l))):h("p",{class:"mut"},T("Il database e' gia' vuoto.")),
-        h("p",{class:"mut"},T("Restano: i database pubblici (CVE, liste di minacce, posizioni), la configurazione, le chiavi e i log. Prima del reset l'agente salva una copia del database accanto all'originale. Dopo il reset la baseline ricomincia: nel periodo di apprendimento le regole di novita' restano mute.")),
+        h("p",{class:"mut"},T("Restano: i database pubblici (CVE, liste di minacce, posizioni), gli utenti della console, la configurazione, le chiavi e i log. Prima del reset l'agente salva una copia del database accanto all'originale. Dopo il reset la baseline ricomincia: nel periodo di apprendimento le regole di novita' restano mute.")),
         h("label",{class:"chk"},h("input",{type:"checkbox",checked:keep,onchange:e=>{keep=e.target.checked;render();}}),h("span",null,T("Mantieni i filtri di esclusione"))),
         h("label",{class:"chk"},h("input",{type:"checkbox",checked:ack,onchange:e=>{ack=e.target.checked;render();}}),h("span",null,T("Ho capito: finding, baseline e storico spariranno e dalla console non si torna indietro."))));
       foot=h("div",{class:"foot"},h("button",{class:"btn sec",onclick:close},T("Annulla")),h("button",{class:"btn danger",disabled:!ack,onclick:()=>{step=2;word="";render();}},T("Continua")));
@@ -1038,14 +1503,23 @@ async function submitAsk(){
   }catch(x){if(x.message==="401")return;e.err=x.message;}
   e.pending=false;askBusy=false;renderAsk();
 }
+let aiMode="ask";
 async function vAsk(){
-  if(!overview.llm.usable)return h("div",{class:"card"},h("h2",null,T("Chiedi all'agente")),h("p",{class:"mut"},T("Il modello non e' configurato (llm.enabled: false).")));
+  if(!overview.llm.usable)return h("div",{class:"card"},h("h2",null,T("Assistente AI")),h("p",{class:"mut"},T("Il modello non e' configurato (llm.enabled: false).")));
+  const seg=(k,l,d)=>h("button",{class:"btn "+(aiMode===k?"":"sec"),"aria-pressed":aiMode===k?"true":"false",title:d,onclick:()=>{aiMode=k;show("ask",true);}},l);
+  return h("div",null,h("h2",null,T("Assistente AI")),
+    h("div",{class:"row",style:"margin-bottom:12px"},
+      seg("ask",T("Fai una domanda"),T("Scrivi una domanda libera: l'agente trova i dati e risponde")),
+      seg("analyze",T("Analizza i finding"),T("Scegli quali finding aperti far valutare al modello"))),
+    aiMode==="ask"?askPanel():analysisPanel());
+}
+function askPanel(){
   const target=h("select",{id:"askt"},[["",T("macchine indicate nella domanda (o tutte)")],...overview.targets.map(t=>[t.name,t.name])].map(([v,l])=>h("option",{value:v},l)));
   const period=h("select",{id:"askp"},[["",T("periodo indicato nella domanda (o 7 giorni)")],["6",T("ultime 6 ore")],["24",T("ultime 24 ore")],["168",T("ultimi 7 giorni")],["720",T("ultimi 30 giorni")]].map(([v,l])=>h("option",{value:v},l)));
   const q=h("textarea",{id:"askq",maxlength:"600",placeholder:T("Es. \"Cosa e' cambiato su web01 da martedi?\" - \"Ci sono stati accessi da paesi nuovi nelle ultime 48 ore?\" - \"What happened on db01 yesterday?\""),
     onkeydown:e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();submitAsk();}}});
   const examples=[T("Cosa e' cambiato su ")+(overview.targets[0]?overview.targets[0].name:"web01")+T(" da martedi?"),T("Quali sono i finding piu' gravi di oggi?"),T("Ci sono stati aggiornamenti di pacchetti nelle ultime 24 ore?"),"What changed since yesterday?"];
-  return h("div",null,h("h2",null,T("Chiedi all'agente")),
+  return h("div",null,
     h("div",{class:"card"},
       h("p",{class:"mut"},T("Scrivi una domanda in italiano o in inglese. L'agente capisce il periodo (\"da martedi\", \"ieri\", \"ultime 36 ore\") e la macchina dal testo, raccoglie quello che sa nel suo database e lo da al modello: la risposta si basa solo su questi dati, che vedi riassunti sotto. Non esegue nulla sulle macchine. Ogni domanda e' indipendente: ripeti macchina e periodo.")),
       q,h("div",{class:"filters"},target,period),
@@ -1065,12 +1539,14 @@ async function openIncident(id){
       h("h2",{style:"margin:8px 0"},i.title),
       stageChain(i),
       h("p",{class:"mut"},ts(i.first_ts)+" \u2192 "+ts(i.last_ts)+" - "+i.timeline.length+T(" finding")),
-      i.entities.length?h("div",null,h("b",null,T("In comune")+": "),i.entities.map(e=>chip(e.kind+" "+e.value))):null),
+      i.entities.length?h("div",null,h("b",null,T("In comune")+": "),i.entities.map(e=>/^[0-9a-fA-F:.]+$/.test(e.value)&&/[.:]/.test(e.value)&&(e.kind==="ip"||e.kind==="address"||e.kind==="source")?h("span",{class:"chip"},e.kind+" ",ipLink(e.value)):chip(e.kind+" "+e.value))):null),
+    h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Linea del tempo")),
+      timelineChart(i.timeline.map(f=>({ts:f.first_seen,lane:f.target,kind:"finding",sev:SEV.indexOf(f.effective),label:f.rule_id+" "+f.title,onclick:()=>openFinding(f.id)})),{width:640,left:110,label:T("Linea del tempo dell'incidente")})),
     h("div",{class:"card",style:"margin-top:12px"},h("h3",null,T("Cronologia")),
       h("div",{class:"list"},i.timeline.map(f=>h("div",{class:"item",onclick:()=>openFinding(f.id)},badge(f.effective),
         h("div",{class:"sp"},h("div",{class:"t"},h("span",{class:"mut"},"#"+f.id+" "+f.rule_id+"  "),f.title),h("div",{class:"s"},f.target+" - "+f.subject)),
         h("div",{class:"s",style:"text-align:right;white-space:nowrap"},ts(f.first_seen)))))),
-    overview.llm.usable?h("p",{style:"margin-top:12px"},h("button",{class:"btn",onclick:()=>runAnalysis({ids:i.finding_ids.slice(0,24)},out)},T("Analizza l'incidente con l'AI"))):null,
+    overview.llm.usable&&canAct()?h("p",{style:"margin-top:12px"},h("button",{class:"btn",onclick:()=>runAnalysis({ids:i.finding_ids.slice(0,24)},out)},T("Analizza l'incidente con l'AI"))):null,
     out]);
 }
 async function vIncidents(){
@@ -1105,6 +1581,7 @@ async function vReport(){
         h("button",{class:"btn sec",onclick:dl("report.html","text/html",res.html)},T("Scarica HTML")),
         h("button",{class:"btn sec",onclick:dl("report.txt","text/plain",res.text)},T("Scarica TXT"))),
         h("p",{class:"mut"},T("Anteprima: e' la stessa mail che l'agente invierebbe. Non e' stato inviato nulla.")),
+        !me.admin&&!me.all_machines?h("p",{class:"mut"},T("Il report riguarda solo le tue macchine: ")+me.machines.join(", ")):null,
         h("iframe",{class:"pv",sandbox:"",srcdoc:res.html})));
     }catch(e){if(e.message!=="401")out.replaceChildren(h("div",{class:"err"},e.message));}
   };
@@ -1125,10 +1602,16 @@ async function vMail(){
 }
 async function vStatus(){
   overview=await api("/api/overview");
-  return h("div",null,h("h2",null,T("Stato dei collector (ultime 24 h)")),h("div",{class:"card scroll"},h("table",null,
-    h("thead",null,h("tr",null,["Target","Collector",T("Ultimo successo"),T("Riusciti"),T("Falliti"),T("Ultimo errore")].map(x=>h("th",null,x)))),
-    h("tbody",null,overview.health.map(r=>h("tr",null,h("td",null,r.target),h("td",null,r.collector),
-      h("td",null,r.stale?h("span",{class:"warn"},T("FERMO - ")+ago(r.last_ok)):ago(r.last_ok)),h("td",null,r.ok),h("td",null,r.errors),h("td",{class:"mono"},r.errors?r.last_error:"")))))));
+  const th=(x,c)=>h("th",{class:c||"nw"},x);
+  return h("div",null,h("h2",null,T("Stato dei collector (ultime 24 h)")),h("div",{class:"card scroll"},h("table",{class:"status"},
+    h("thead",null,h("tr",null,th("Target"),th("Collector"),th(T("Ultimo successo")),th(T("Riusciti"),"nw num"),th(T("Falliti"),"nw num"),th(T("Ultimo errore"),""))),
+    h("tbody",null,overview.health.map(r=>h("tr",null,
+      h("td",{class:"nw tgt",title:r.target},r.target),
+      h("td",{class:"nw"},r.collector),
+      h("td",{class:"nw"},r.stale?h("span",{class:"warn"},T("FERMO - ")+ago(r.last_ok)):ago(r.last_ok)),
+      h("td",{class:"nw num"},r.ok),
+      h("td",{class:"nw num"},r.errors?h("b",{class:"warn"},r.errors):r.errors),
+      h("td",{class:"mono"},r.errors?r.last_error:"")))))));
 }
 
 
@@ -1146,9 +1629,10 @@ function worldPaths(){
 }
 function srcDetail(a){
   const t=a.attempts;
-  return [h("div",{class:"card"},h("div",{class:"row"},h("b",{class:"mono"},a.ip),h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk])),
+  return [h("div",{class:"card"},h("div",{class:"row"},h("b",{class:"mono"},a.ip),h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk]),h("span",{class:"sp"}),h("button",{class:"btn",onclick:()=>openAddress(a.ip)},T("Scheda completa"))),
     h("dl",{class:"kv",style:"margin-top:10px"},
       h("dt",null,T("Posizione")),h("dd",null,a.local?T("rete locale / indirizzo non pubblico"):a.cc?flag(a.cc)+" "+[a.city,a.region,a.cc].filter(Boolean).join(", ")+T(" (approssimata)"):T("sconosciuta (database geografico assente o indirizzo non presente)")),
+      a.asn?[h("dt",null,T("Rete")),h("dd",null,h("span",{class:"mono"},"AS"+a.asn)," ",a.org,a.hosting?[" ",chip(T("probabile hosting / cloud"))]:null)]:null,
       h("dt",null,T("Tentativi")),h("dd",null,t+T(" in totale")),
       h("dt",null,"SSH"),h("dd",null,a.ssh_fail+T(" falliti, ")+a.ssh_ok+T(" riusciti")),
       h("dt",null,T("Scansioni")),h("dd",null,a.scans+T(" (protocollo SSH anomalo)")),
@@ -1156,13 +1640,17 @@ function srcDetail(a){
       h("dt",null,T("Target colpiti")),h("dd",null,a.targets.join(", ")),
       h("dt",null,T("Primo / ultimo")),h("dd",null,ts(a.first_seen)+" / "+ts(a.last_seen)),
       a.users.length?[h("dt",null,T("Utenti provati")),h("dd",{class:"mono"},a.users.join(", "))]:null),
+    (a.web&&a.web.length)?h("div",{style:"margin-top:10px"},h("b",null,T("Richieste web registrate")),
+      h("p",{class:"mut",style:"margin:2px 0 6px"},T("Solo quelle fallite (4xx) o che sembrano un attacco; le normali non vengono salvate. La query dell'URL e' omessa.")),
+      h("div",{class:"scroll"},h("table",null,h("thead",null,h("tr",null,[T("Esito"),T("Richiesta"),T("Volte"),T("Categoria"),"User-Agent"].map(x=>h("th",null,x)))),
+        h("tbody",null,a.web.map(w=>h("tr",null,h("td",null,h("b",{style:"color:"+(w.status>=500?SEVCOL[4]:w.status===401||w.status===403?SEVCOL[3]:SEVCOL[2])},w.status)),h("td",{class:"mono"},w.method+" "+w.path),h("td",null,w.count),h("td",null,w.categories?w.categories.split(",").map(c=>chip(c)):"-"),h("td",{class:"mono mut"},w.ua||"-"))))))):null,
     a.risk==="critical"?h("div",{class:"err"},T("Questo indirizzo ha ottenuto un accesso dopo ripetuti fallimenti: verifica subito la sessione e le credenziali coinvolte.")):null)];
 }
 function clusterDrawer(c){
   openDrawer([h("div",{class:"card"},h("h2",null,flag(c.cc)+" "+[c.city,c.region].filter(Boolean).join(", ")),
     h("p",{class:"mut"},c.items.length+T(" indirizzi, ")+c.attempts+T(" tentativi")),
     h("div",{class:"list"},c.items.sort((x,y)=>y.attempts-x.attempts).slice(0,60).map(a=>h("div",{class:"item",onclick:()=>openDrawer(srcDetail(a))},
-      h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk]),h("div",{class:"sp"},h("span",{class:"mono"},a.ip),h("div",{class:"s"},a.ssh_fail+T(" SSH falliti, ")+a.ssh_ok+" ok, "+a.scans+T(" scan, ")+a.web_hits+T(" web"))),h("div",{class:"s"},ago(a.last_seen)))))) ]);
+      h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk]),h("div",{class:"sp"},h("span",{class:"mono"},a.ip),h("div",{class:"s"},a.ssh_fail+T(" SSH falliti, ")+a.ssh_ok+" ok, "+a.scans+T(" scan, ")+a.web_hits+T(" web, ")+a.web_4xx+" 4xx")),h("div",{class:"s"},ago(a.last_seen)))))) ]);
 }
 function buildMap(items){
   const wrap=h("div",{class:"mapwrap"}),cv=h("canvas"),tip=h("div",{class:"tip"});
@@ -1251,15 +1739,127 @@ async function vMap(){
     h("div",{class:"card scroll",style:"margin-top:14px"},h("h3",null,T("Indirizzi (")+items.length+(items.length>150?T(", primi 150"):"")+")"),
       h("table",null,h("thead",null,h("tr",null,[T("Rischio"),"IP",T("Posizione"),T("SSH ko/ok"),"Scan","Web",T("Ultimo"),"Target"].map(x=>h("th",null,x)))),
         h("tbody",null,items.slice(0,150).map(a=>h("tr",{style:"cursor:pointer",onclick:()=>openDrawer(srcDetail(a))},
-          h("td",null,h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk])),h("td",{class:"mono"},a.ip),
+          h("td",null,h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk])),h("td",null,ipLink(a.ip)),
           h("td",null,a.local?T("rete locale"):a.cc?flag(a.cc)+" "+[a.city,a.cc].filter(Boolean).join(", "):"-"),
           h("td",null,a.ssh_fail+" / "+a.ssh_ok),h("td",null,a.scans),h("td",null,a.web_hits),h("td",null,ago(a.last_seen)),h("td",null,a.targets.join(", "))))))));
 }
 
+/* ---------- servizi: posta, database, DNS, login web ---------- */
+let svcq={days:"7",target:""};
+const SVCS=[
+  {k:"mail",col:"var(--v1)",name:T("Posta (IMAP, POP3, SMTP)"),q:"MAIL-",lf:T("login falliti"),lo:T("login riusciti"),lx:T("rifiuti e verdetti SPF/DKIM"),
+   note:T("Legge mail.log (dovecot, postfix, policyd-spf, opendkim, opendmarc): tentativi di indovinare le password, accessi da paesi nuovi, relay aperto, raccolta di indirizzi, mittenti falsificati.")},
+  {k:"db",col:"var(--v2)",name:T("Database"),q:"DB-",lf:T("login falliti"),lo:"",lx:T("sonde e sospetti di injection"),
+   note:T("Legge i log di MySQL/MariaDB, PostgreSQL, Redis e MongoDB: accessi falliti, istruzioni con schemi di SQL injection (i valori vengono tolti prima di salvarle), errori di sintassi a raffica.")},
+  {k:"dns",col:"var(--v3)",name:T("DNS"),q:"DNS-",lf:"",lo:"",lx:T("anomalie"),
+   note:T("Legge i log di dnsmasq, unbound e BIND: risposte sospette (avvelenamento della cache), rebinding, validazione DNSSEC fallita, tunnel, flussi di query ANY. Controlla anche i file locali (resolv.conf, hosts) con il collector dns.")},
+  {k:"weblogin",col:"var(--v4)",name:T("Login alle applicazioni web"),q:"LOG-07",lf:T("tentativi di login"),lo:T("risposte con redirect"),lx:"",
+   note:T("Conta i POST verso le pagine di login nell'access log (wp-login.php, /login, xmlrpc.php...), da un indirizzo solo o da tanti insieme. Qui compaiono anche XSS, SSRF e NoSQL injection.")}
+];
+function svcNum(n){return n>=10000?(n/1000).toFixed(n>=100000?0:1)+"k":String(n);}
+function svcTimeline(d){
+  const days=[...new Set(d.timeline.map(x=>x.day))].sort();
+  if(!days.length)return h("p",{class:"mut"},T("Nessuna attivita' registrata nel periodo."));
+  const val=(day,k)=>{const x=d.timeline.find(t=>t.day===day&&t.service===k);return x?x.fail+x.odd:0;};
+  const tot=days.map(day=>SVCS.reduce((s,v)=>s+val(day,v.k),0));
+  const max=Math.max(1,...tot);
+  const every=days.length>14?Math.ceil(days.length/10):1;
+  return h("div",null,
+    h("div",{class:"svcchart",role:"img","aria-label":T("Attivita' sospetta per giorno e servizio")},days.map((day,i)=>
+      h("div",{class:"svccol",title:day+": "+(SVCS.filter(v=>val(day,v.k)).map(v=>v.name+" "+val(day,v.k)).join(", ")||"0")},
+        h("div",{class:"svcstack",style:"height:"+Math.max(1,100*tot[i]/max)+"%"},SVCS.map(v=>val(day,v.k)?h("i",{style:"flex:"+val(day,v.k)+" 1 0;background:"+v.col}):null))))),
+    h("div",{class:"svcdays"},days.map((day,i)=>h("span",null,i%every===0?day.slice(5):""))),
+    h("div",{class:"legend"},SVCS.map(v=>h("span",null,h("i",{style:"background:"+v.col}),v.name))));
+}
+function svcKpi(v,m){
+  m=m||{fail:0,ok:0,odd:0,addresses:0,external:0};
+  const big=v.k==="dns"?m.odd:m.fail;
+  const label=v.k==="dns"?v.lx:v.lf;
+  return h("div",{class:"card svckpi",style:"--c:"+v.col},h("h3",{style:"margin-bottom:8px"},v.name),h("div",{class:"n"},svcNum(big)),h("div",{class:"l"},label),
+    h("div",{class:"sub"},
+      v.lo?h("span",null,h("b",null,svcNum(m.ok))," "+v.lo):null,
+      v.k!=="dns"&&v.lx?h("span",null,h("b",null,svcNum(m.odd))," "+v.lx):null,
+      h("span",null,h("b",null,String(m.addresses)),T(" indirizzi")+(m.external?" ("+m.external+T(" esterni")+")":""))));
+}
+function svcDetail(a,v){
+  return [h("div",{class:"card"},h("div",{class:"row"},h("b",{class:"mono"},a.ip),h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk]),h("span",{class:"sp"}),h("button",{class:"btn",onclick:()=>openAddress(a.ip)},T("Scheda completa"))),
+    h("dl",{class:"kv",style:"margin-top:10px"},
+      h("dt",null,T("Servizio")),h("dd",null,v.name),
+      h("dt",null,T("Posizione")),h("dd",null,a.local?T("rete locale"):a.cc?flag(a.cc)+" "+[a.city,a.cc].filter(Boolean).join(", "):"-"),
+      a.asn?h("dt",null,T("Rete")):null,a.asn?h("dd",null,"AS"+a.asn+" "+(a.org||"")+(a.hosting?" - "+T("probabile hosting/cloud"):"")):null,
+      v.lf?h("dt",null,v.lf):null,v.lf?h("dd",null,a.fail):null,
+      v.lo?h("dt",null,v.lo):null,v.lo?h("dd",null,a.ok):null,
+      v.lx?h("dt",null,v.lx):null,v.lx?h("dd",null,a.odd):null,
+      h("dt",null,T("Primo / ultimo")),h("dd",null,ago(a.first_seen)+" / "+ago(a.last_seen)),
+      h("dt",null,"Target"),h("dd",null,a.targets.join(", ")),
+      a.users.length?h("dt",null,T("Utenti provati")):null,a.users.length?h("dd",{class:"mono"},a.users.join(", ")):null)),
+    h("p",{class:"mut"},T("Per bloccare o ignorare questo indirizzo usa i filtri di esclusione nelle Impostazioni."))];
+}
+function svcSection(v,d,f){
+  const rows=d.items.filter(a=>a.service===v.k);
+  const m=d.summary[v.k];
+  const open=f?f.total:0;
+  return h("div",{class:"card",style:"--c:"+v.col},
+    h("div",{class:"svchead"},h("span",{class:"dot"}),h("h3",null,v.name),h("span",{class:"sp"}),
+      open?h("button",{class:"btn sec",onclick:()=>{fq.q=v.q;fq.status="open";show("findings");}},open+T(" finding aperti"))
+          :h("span",{class:"mut",style:"font-size:12.5px"},T("nessun finding aperto"))),
+    h("p",{class:"svcnote"},v.note),
+    f&&f.items.length?h("div",{class:"list",style:"margin-bottom:12px"},f.items.map(x=>findingRow(x))):null,
+    rows.length?h("div",{class:"scroll"},h("table",{class:"svctable"},
+      h("thead",null,h("tr",null,[T("Rischio"),"IP",T("Posizione / rete"),v.lf||"",v.lo||"",v.lx||"",T("Ultimo"),T("Utenti")].map(x=>h("th",null,x)))),
+      h("tbody",null,rows.slice(0,25).map(a=>h("tr",{style:"cursor:pointer",onclick:()=>openDrawer(svcDetail(a,v))},
+        h("td",null,h("span",{class:"badge",style:"background:"+RISKCOL[a.risk]+";color:#111"},RISKIT[a.risk])),
+        h("td",null,ipLink(a.ip)),
+        h("td",null,a.local?T("rete locale"):[a.cc?flag(a.cc)+" "+a.cc:"",a.org?a.org.slice(0,28):"",a.hosting?"hosting":""].filter(Boolean).join(" - ")||"-"),
+        h("td",null,v.lf?a.fail:""),h("td",null,v.lo?a.ok:""),h("td",null,v.lx?a.odd:""),
+        h("td",null,ago(a.last_seen)),h("td",{class:"mono"},a.users.slice(0,2).join(", ")+(a.users.length>2?" +"+(a.users.length-2):""))))))):
+      h("div",{class:"svcnone"},m?T("Nessun indirizzo da mostrare."):T("Nessun dato nel periodo. Il servizio potrebbe non essere installato su queste macchine, i suoi log potrebbero non essere leggibili dall'agente (vedi analysis.logs.services e i percorsi in log_paths), oppure non e' successo nulla.")),
+    rows.length>25?h("div",{class:"mut",style:"font-size:12px;margin-top:6px"},T("Primi 25 su ")+rows.length+"."):null);
+}
+async function vServices(){
+  const p=new URLSearchParams({days:svcq.days});if(svcq.target)p.set("target",svcq.target);
+  const get=async q=>{try{return await api("/api/findings?"+new URLSearchParams({q,status:"open",limit:"6"}));}catch(e){if(e.message==="401")throw e;return null;}};
+  const [d,...fs]=await Promise.all([api("/api/services?"+p),...SVCS.map(v=>get(v.q))]);
+  const apply=()=>show("services",true);
+  const sel=(k,opts)=>h("select",{onchange:e=>{svcq[k]=e.target.value;apply();}},opts.map(([v,l])=>h("option",{value:v,selected:svcq[k]===v},l)));
+  return h("div",null,h("h2",null,T("Servizi esposti: posta, database, DNS, login web")),
+    h("div",{class:"filters"},
+      sel("days",[["1",T("ultime 24 ore")],["7",T("ultimi 7 giorni")],["30",T("ultimi 30 giorni")],["90",T("ultimi 90 giorni")]]),
+      sel("target",[["",T("tutti i target")],...overview.targets.map(t=>[t.name,t.name])])),
+    h("div",{class:"svcgrid"},SVCS.map(v=>svcKpi(v,d.summary[v.k]))),
+    h("div",{class:"card",style:"margin-bottom:14px"},h("h3",null,T("Attivita' sospetta per giorno")),svcTimeline(d)),
+    h("div",{class:"grid"},SVCS.map((v,i)=>svcSection(v,d,fs[i]))),
+    h("div",{class:"mut",style:"font-size:12px;margin-top:10px"},T("L'agente legge solo il contenuto nuovo dei log, in blocchi piccoli e con un tetto per ciclo; non interroga i servizi e non genera traffico di rete. Dei messaggi mail non legge mai il corpo, e dalle query SQL toglie i valori.")));
+}
+
 /* ---------- avvio ---------- */
-$("loginhelp").append(T("Inserisci il token della console. Si trova nel file indicato all'avvio dell'agente ("),h("span",{class:"mono"},"web.token"),T(" nella "),h("span",{class:"mono"},"state_dir"),").");
 $("loginbtn").textContent=T("Entra");$("logout").textContent=T("Esci");$("theme").title=T("Tema chiaro/scuro");$("logout").title=T("Esci");
-$("loginform").addEventListener("submit",e=>{e.preventDefault();enter($("tokeninput").value.trim());});
+let tokenMode=false;
+function setLoginMode(t){
+  tokenMode=t;
+  $("userbox").classList.toggle("hide",t);$("tokeninput").classList.toggle("hide",!t);
+  $("logmode").textContent=t?T("Accedi con utente e password"):T("Accedi con il token");
+  $("loginhelp").replaceChildren(...(t?[T("Inserisci il token dell'amministratore. Si trova nel file indicato all'avvio dell'agente ("),h("span",{class:"mono"},"web.token"),T(" nella "),h("span",{class:"mono"},"state_dir"),")."]:[T("Entra con il tuo nome utente e la tua password.")]));
+  $(t?"tokeninput":"userinput").focus();
+}
+$("logmode").addEventListener("click",()=>setLoginMode(!tokenMode));
+$("userinput").placeholder=T("Utente");$("passinput").placeholder="Password";
+setLoginMode(false);
+$("loginform").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const btn=$("loginbtn"),lab=T("Entra");
+  const busy=on=>{btn.disabled=on;$("logmode").disabled=on;if(on)btn.replaceChildren(h("span",{class:"spin b"}),T("Accesso in corso..."));else btn.textContent=lab;};
+  busy(true);
+  if(tokenMode){try{await enter($("tokeninput").value.trim());}finally{busy(false);}return;}
+  try{
+    const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user:$("userinput").value.trim(),password:$("passinput").value})});
+    const j=await r.json().catch(()=>({}));
+    $("passinput").value="";
+    if(!r.ok){const m=$("loginerr");m.textContent=r.status===401?T("Utente o password errati."):(j.error||("HTTP "+r.status));m.classList.remove("hide");}
+    else await enter(j.token);
+  }catch(err){const m=$("loginerr");m.textContent=T("Impossibile contattare l'agente: ")+err.message;m.classList.remove("hide");}
+  busy(false);
+});
 $("logout").addEventListener("click",()=>logout());
 $("drawerback").addEventListener("click",closeDrawer);
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDrawer();});

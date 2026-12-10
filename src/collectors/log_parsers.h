@@ -45,8 +45,15 @@ struct WebLine {
 };
 std::optional<WebLine> parseWebLine(const std::string& line);
 
-// Attack categories seen in the request: sqli, path_traversal, rce, lfi_rfi, log4shell, shellshock, webshell,
-// scanner_ua, sensitive_probe. Empty for ordinary requests.
+// A failed HTTP authentication (htaccess / auth_basic) as written in the web server's ERROR log, which names the account
+// that was tried and why it failed (the access log only says 401). Apache 2.2/2.4 and nginx; every other line gives nothing.
+struct WebAuthFail {
+  std::string ip, user, reason, uri;  // reason: password_mismatch | unknown_user | other
+};
+std::optional<WebAuthFail> parseWebErrorLine(const std::string& line);
+
+// Attack categories seen in the request: sqli, xss, ssrf, nosqli, path_traversal, rce, lfi_rfi, log4shell, shellshock,
+// webshell, scanner_ua, sensitive_probe. Empty for ordinary requests.
 std::vector<std::string> classifyWebRequest(const WebLine& w);
 
 std::string urlDecode(const std::string& s);

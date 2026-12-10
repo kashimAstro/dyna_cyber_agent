@@ -25,7 +25,7 @@ constexpr size_t kBatch = 1000;
 constexpr size_t kMaxDetailFetches = 300;  // advisory details per run; the rest follows on the next runs
 constexpr size_t kMaxEnrich = 25;
 constexpr double kEpssHigh = 0.1;            // 10% chance of exploitation in the next 30 days: rare among thousands of CVEs          // CVEs asked from the NVD one by one per run
-constexpr size_t kMaxListed = 300;
+constexpr int kOsvGraceDays = 14;  // with distribution advisories available, a KEV entry older than this and still unknown to them is most likely "not affected"
 
 int64_t systemSeconds() {
   return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -80,6 +80,29 @@ std::vector<std::string> productCandidates(const std::string& source) {
   return out;
 }
 
+// "Roundcube Webmail" -> "roundcube_webmail"; "HTTP Server" -> "http_server".
+std::string normalizeName(const std::string& s) {
+  std::string out;
+  for (unsigned char c : s) {
+    if (std::isalnum(c)) out += static_cast<char>(std::tolower(c));
+    else if (!out.empty() && out.back() != '_') out += '_';
+  }
+  while (!out.empty() && out.back() == '_') out.pop_back();
+  return out;
+}
+
+// Does a KEV "product" (free text from CISA) designate this source package? Deliberately strict: the product (or, when it
+// starts with the vendor name, the vendor) must equal the package name once version digits are stripped ("php8.5" -> php).
+bool kevProductMatches(const std::string& product, const std::string& vendor, const std::vector<std::string>& candidates) {
+  if (product.size() < 3) return false;
+  for (const auto& c : candidates) {
+    if (c.size() < 3) continue;
+    if (c == product) return true;
+    if (!vendor.empty() && c == vendor && (product == vendor || util::startsWith(product, vendor + "_"))) return true;
+  }
+  return false;
+}
+
 bool cpeAffects(const CpeRow& r, const std::string& upstream) {
   if (r.version == "-") return false;
   if (r.version != "*") return compareUpstream(r.version, upstream) == 0;
@@ -108,6 +131,15 @@ std::string isoDate(int64_t t) {
   char b[16];
   std::strftime(b, sizeof(b), "%Y-%m-%d", &tm);
   return b;
+}
+
+// Seconds since a feed's last successful sync (nullopt = never).
+std::optional<int64_t> feedAge(VulnDb& db, const std::string& key, int64_t now) {
+  auto m = db.getMeta(key);
+  if (!m || !m.value() || m.value()->empty()) return std::nullopt;
+  const auto t = util::parseUint(*m.value());
+  if (!t) return std::nullopt;
+  return now - static_cast<int64_t>(*t);
 }
 
 }  // namespace
@@ -301,6 +333,56 @@ void VulnMatcher::matchCpe(const Inventory& inv, const std::vector<Unit>& units,
   }
 }
 
+std::vector<Observation> VulnMatcher::coverage(const Inventory& inv, bool osv_eligible, bool osv_used, bool osv_failed, bool cpe_used) {
+  std::vector<Observation> out;
+  const int64_t now = now_();
+  auto issue = [&](const std::string& tag, const std::string& message, json extra = json::object()) {
+    Observation o;
+    o.type = "vuln.coverage";
+    o.key = "coverage|" + tag;
+    o.tags.push_back(tag);
+    o.data = std::move(extra);
+    o.data["issue"] = message;
+    o.data["os"] = inv.os.pretty_name.empty() ? inv.os.id + " " + inv.os.version_id : inv.os.pretty_name;
+    out.push_back(std::move(o));
+  };
+
+  // A feed that stops updating makes every "no vulnerabilities" answer less trustworthy. A feed that never completed only
+  // counts once the database has had time for the cold start (the NVD download takes several runs).
+  if (auto fm = db_.getMeta("first_match"); fm && !fm.value()) db_.setMeta("first_match", std::to_string(now));
+  int64_t first_match = now;
+  if (auto fm = db_.getMeta("first_match"); fm && fm.value()) if (const auto v = util::parseUint(*fm.value())) first_match = static_cast<int64_t>(*v);
+  const int64_t limit = std::max<int64_t>(3 * cfg_.refresh_every.count(), 24 * 3600);
+  struct Feed { const char* name; const char* key; bool on; };
+  const Feed feeds[] = {{"CISA KEV", "kev_last_sync", cfg_.kev}, {"NVD", "nvd_last_sync", cfg_.nvd}, {"EPSS", "epss_last_sync", cfg_.epss}};
+  json detail = json::array();
+  std::string stale_names;
+  for (const auto& f : feeds) {
+    if (!f.on) continue;
+    const auto age = feedAge(db_, f.key, now);
+    const bool never = !age;
+    const bool stale = never ? now - first_match > 6 * 3600 : *age > limit;
+    detail.push_back({{"feed", f.name}, {"last_sync_age_hours", never ? json(nullptr) : json(*age / 3600)}, {"stale", stale}});
+    if (stale) stale_names += (stale_names.empty() ? "" : ", ") + std::string(f.name) + (never ? " (never completed)" : " (" + std::to_string(*age / 3600) + " h ago)");
+  }
+  if (!stale_names.empty()) {
+    issue("feed_stale", "Vulnerability feed(s) not updated: " + stale_names + ". Matches below may be missing or without scores; see --vuln-status and the log (\"vulnerability feed\").",
+          {{"feeds", detail}, {"limit_hours", limit / 3600}});
+  }
+  if (osv_eligible && osv_failed) {
+    issue("osv_failed", "The OSV (distribution advisories) query failed on the last run: the results are from the cache or from NVD only.");
+  }
+  if (cfg_.osv && !osvEcosystem(inv.os)) {
+    issue("os_uncovered", "OSV has no advisories for this operating system (" + inv.os.id + " " + inv.os.version_id + "): matching " +
+                              (cpe_used ? "falls back to NVD upstream versions, which over-reports (backported fixes) and misses distribution-only advisories."
+                                        : "is NOT performed at all (vuln.cpe_match is never)."));
+  }
+  if (!osv_used && !cpe_used) {
+    issue("no_matching", "No vulnerability matching was performed on this machine (no OSV coverage and vuln.cpe_match is never): an empty vulnerability list means nothing.");
+  }
+  return out;
+}
+
 Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
   CollectOutput out;
   const int64_t now = now_();
@@ -345,6 +427,43 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
         it->second = std::move(h);
       } else {
         for (const auto& a : h.advisories) if (std::find(it->second.advisories.begin(), it->second.advisories.end(), a) == it->second.advisories.end()) it->second.advisories.push_back(a);
+      }
+    }
+  }
+
+  // Actively exploited CVEs no advisory has spoken about yet: match the CISA "product" name against what is installed. Without a
+  // version this is a pointer, not a verdict ("kev_product_match", low confidence); NVD ranges, when present, settle it.
+  if (cfg_.kev && cfg_.kev_product_days > 0) {
+    const int days = osv_used ? std::min(cfg_.kev_product_days, kOsvGraceDays) : cfg_.kev_product_days;
+    if (auto kp = db_.recentKevProducts(now - static_cast<int64_t>(days) * 86400)) {
+      for (const auto& k : kp.value()) {
+        const std::string product = normalizeName(k.product), vendor = normalizeName(k.vendor);
+        if (product.empty() || product == "linux_kernel") continue;  // the kernel is matched with its own advisories
+        std::optional<std::vector<CpeRow>> ranges;                    // NVD data for this CVE, fetched once
+        for (const auto& u : units) {
+          if (!kevProductMatches(product, vendor, productCandidates(u.source))) continue;
+          const std::string key = k.cve + "|" + u.source;
+          if (unique.count(key)) continue;  // already reported with better evidence
+          bool verified = false;
+          if (!ranges) {
+            auto r = db_.cpeByCve(k.cve);
+            ranges = r ? r.value() : std::vector<CpeRow>{};
+          }
+          if (!ranges->empty()) {
+            const std::string upstream = upstreamVersion(u.version);
+            bool affected = upstream.empty();
+            for (const auto& r : *ranges) if (!upstream.empty() && cpeAffects(r, upstream)) affected = true;
+            if (!affected) continue;  // NVD knows this CVE and says this version is outside the affected ranges
+            verified = true;
+          }
+          Hit h;
+          h.cve = k.cve;
+          h.source = u.source;
+          h.version = u.version;
+          h.origin = "kev";
+          h.version_in_nvd_range = verified;
+          unique.emplace(key, std::move(h));
+        }
       }
     }
   }
@@ -412,6 +531,7 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
     o.tags.push_back(recent ? "recent" : "established");  // exactly one of the two: rules key on it
     o.tags.push_back(h.fixed.empty() ? "no_fix_known" : "fix_available");
     if (h.origin == "cpe") o.tags.push_back("upstream_version_match");
+    if (h.origin == "kev") o.tags.push_back("kev_product_match");
     if (!score) o.tags.push_back("unscored");
     if (util::startsWith(h.source, "linux")) o.tags.push_back("kernel");
     if (epss_high) o.tags.push_back("epss_high");
@@ -445,7 +565,7 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
               {"cwes", cwes},
               {"summary", util::toValidUtf8(summary.substr(0, 400))},
               {"published", isoDate(published)},
-              {"source", h.origin == "osv" ? "osv" : "nvd-cpe"},
+              {"source", h.origin == "osv" ? "osv" : h.origin == "kev" ? "kev-product" : "nvd-cpe"},
               {"advisories", adv},
               {"confidence", h.origin == "osv" ? "high" : "low"},
               {"exposed_likely_exploited", false}};  // the vulns collector refines this once it knows what listens on the target
@@ -453,14 +573,19 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
       o.data["epss"] = std::round(epss->score * 10000) / 10000;
       o.data["epss_percentile"] = std::round(epss->percentile * 10000) / 10000;
     }
+    if (h.origin == "kev") {
+      o.data["version_check"] = h.version_in_nvd_range ? "installed version is inside the affected range recorded by NVD" : "none: the catalog names the product, not versions";
+    }
     if (row && row->kev) o.data["kev_action"] = util::toValidUtf8(row->kev_action.substr(0, 200));
     listed.push_back({std::move(o), score.value_or(-1), kev});
   }
 
   std::sort(listed.begin(), listed.end(), [](const Item& a, const Item& b) { return a.kev != b.kev ? a.kev : a.score > b.score; });
-  if (listed.size() > kMaxListed) {
-    out.warnings.push_back(std::to_string(listed.size() - kMaxListed) + " more vulnerabilities not listed (lowest scores)");
-    listed.resize(kMaxListed);
+  size_t dropped_by_cap = 0;
+  if (listed.size() > cfg_.max_listed) {
+    dropped_by_cap = listed.size() - cfg_.max_listed;
+    out.warnings.push_back(std::to_string(dropped_by_cap) + " more vulnerabilities not listed (lowest scores): raise vuln.max_listed (now " + std::to_string(cfg_.max_listed) + ") to see them");
+    listed.resize(cfg_.max_listed);
   }
   const size_t n_listed = listed.size();
   for (auto& it : listed) out.observations.push_back(std::move(it.obs));
@@ -473,6 +598,7 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
             {"source_packages", units.size()},
             {"matches", total},
             {"listed", n_listed},
+            {"dropped_by_cap", dropped_by_cap},
             {"kev_matches", kev_matches},
             {"affected_sources", sources_hit.size()},
             {"by_severity", by_sev},
@@ -482,6 +608,7 @@ Result<CollectOutput> VulnMatcher::match(const Inventory& inv) {
             {"db_cves", stats ? stats.value().cves : 0},
             {"min_cvss", cfg_.min_cvss}};
   out.observations.push_back(std::move(s));
+  for (auto& c : coverage(inv, eco.has_value(), osv_used, osv_failed, cpe_used)) out.observations.push_back(std::move(c));
   return out;
 }
 

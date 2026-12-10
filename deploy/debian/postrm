@@ -1,0 +1,11 @@
+#!/bin/sh
+# Removes the SysV script and its links installed by postinst. Configuration, state and keys are never deleted here.
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  if [ -e /etc/init.d/dyna_cyber_agent ]; then
+    rm -f /etc/init.d/dyna_cyber_agent
+    command -v update-rc.d >/dev/null 2>&1 && update-rc.d dyna_cyber_agent remove >/dev/null 2>&1 || true
+  fi
+  [ "$1" = "purge" ] && echo "dyna_cyber_agent: /etc/dyna_cyber_agent (configurazione, chiavi) e /var/lib/dyna_cyber_agent (database, baseline, utenti) sono stati MANTENUTI: cancellali a mano se non ti servono."
+fi
+exit 0

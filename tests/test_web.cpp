@@ -1,5 +1,8 @@
 #include <catch2/catch.hpp>
 
+#include <fstream>
+#include <unistd.h>
+
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -40,7 +43,9 @@ struct Lab {
   std::unique_ptr<WebApi> api;
   int64_t ssh_id = 0, vuln_id = 0;
 
-  explicit Lab(bool with_llm, const std::string& language = "it") {
+  std::unique_ptr<AsnDb> asn;
+
+  explicit Lab(bool with_llm, const std::string& language = "it", const std::string& asn_csv = "") {
     ssh_id = store->upsertFinding(mkFinding("LOG-002", Severity::Critical, "ssh")).value().id;
     Finding v = mkFinding("VULN-001", Severity::Critical, "vuln|CVE-2026-1|openssl", "vulns");
     v.tags = {"kev", "recent", "fix_available"};
@@ -51,6 +56,14 @@ struct Lab {
     d.token = "0123456789abcdef-secret";
     d.version = "test";
     d.report_ctx.host_label = "monitor01";
+    if (!asn_csv.empty()) {  // a network-owner database built from the given CSV text
+      const std::string csv = "/tmp/dyna_cyber_agent_test_web_asn_" + std::to_string(::getpid()) + ".csv", db = csv + ".db";
+      { std::ofstream f(csv); f << asn_csv; }
+      REQUIRE(AsnDb::importCsv(db, csv, "test", std::chrono::seconds(1)).ok());
+      asn = std::move(AsnDb::open(db).value());
+      d.asn = asn.get();
+      std::remove(csv.c_str());
+    }
     d.cfg.language = language;
     d.cfg.targets.push_back({});
     d.cfg.targets[0].name = "web01";
@@ -407,4 +420,100 @@ TEST_CASE("web: settings - filters are validated and close what they cover, paus
   REQUIRE(json::parse(lab.call("GET", "/api/settings").body)["exclusions"].size() == 1);   // the imported port filter stayed
   REQUIRE(lab.call("POST", "/api/settings/reset", R"({"confirm":"RESET"})").status == 200);
   REQUIRE(json::parse(lab.call("GET", "/api/settings").body)["exclusions"].empty());
+}
+
+TEST_CASE("web: vulnerabilities can be filtered by severity band and package, and say how many were left out") {
+  Lab lab(false);
+  auto addVuln = [&](const std::string& cve, const std::string& pkg, double cvss, std::vector<std::string> tags) {
+    Finding v = mkFinding("VULN-005", Severity::Low, "vuln|" + cve + "|" + pkg, "vulns");
+    v.obs_type = "vuln.match";
+    v.tags = std::move(tags);
+    v.evidence = {{"cve", cve}, {"package", pkg}, {"installed_version", "1"}, {"fixed_version", ""}, {"cvss", cvss}};
+    REQUIRE(lab.store->upsertFinding(v).ok());
+  };
+  addVuln("CVE-2026-2", "php8.5", 8.1, {"established"});
+  addVuln("CVE-2026-3", "php8.5", 5.0, {"established"});
+  addVuln("CVE-2026-4", "bash", 9.9, {"established"});
+
+  auto get = [&](std::map<std::string, std::string> query) {
+    HttpRequest r;
+    r.method = "GET";
+    r.path = "/api/vulns";
+    r.query = std::move(query);
+    r.headers["authorization"] = "Bearer 0123456789abcdef-secret";
+    return json::parse(lab.api->handle(r).body);
+  };
+  REQUIRE(get({})["total"] == 4);
+  REQUIRE(get({{"package", "PHP"}})["total"] == 2);                    // substring, any case
+  REQUIRE(get({{"band", "critical"}})["total"] == 2);                  // CVE-2026-1 (kev, 9.8) and CVE-2026-4 (9.9)
+  REQUIRE(get({{"band", "high"}})["total"] == 1);
+  REQUIRE(get({{"band", "medium"}})["total"] == 1);
+  REQUIRE(get({{"band", "kev"}})["total"] == 1);
+  REQUIRE(get({{"band", "low"}})["total"] == 0);
+  const json both = get({{"band", "high"}, {"package", "php"}});
+  REQUIRE(both["total"] == 1);
+  REQUIRE(both["items"][0]["cve"] == "CVE-2026-2");
+
+  // the matcher's summary: 12 matches found, 4 listed, 3 dropped by the cap, 5 below min_cvss
+  Snapshot s;
+  s.target = "web01";
+  s.collector = "vulns";
+  s.ts = 1500;
+  Observation o;
+  o.type = "vuln.summary";
+  o.key = "summary";
+  o.data = {{"matches", 12}, {"listed", 4}, {"dropped_by_cap", 3}, {"min_cvss", 7.0}};
+  s.observations.push_back(o);
+  REQUIRE(lab.store->save(s).ok());
+  const json c = get({})["coverage"];
+  REQUIRE(c.size() == 1);
+  REQUIRE(c[0]["target"] == "web01");
+  REQUIRE(c[0]["matches"] == 12);
+  REQUIRE(c[0]["listed"] == 4);
+  REQUIRE(c[0]["dropped_by_cap"] == 3);
+  REQUIRE(c[0]["max_listed"] == 1000);  // the default
+}
+
+TEST_CASE("web: the map's address detail carries the requests it made") {
+  Lab lab(false);
+  Store::SourceDelta d;
+  d.ip = "200.138.46.111";
+  d.web_4xx = 3;
+  d.web_json = R"([{"status":404,"method":"GET","path":"/wp-login.php?...","ua":"curl/8.5.0","categories":"","count":2},{"status":403,"method":"GET","path":"/.env","ua":"x","categories":"sensitive_probe","count":1}])";
+  REQUIRE(lab.store->recordSources("web01", {d}, 1990).ok());
+  const json j = json::parse(lab.call("GET", "/api/sources").body);
+  REQUIRE(j["items"][0]["ip"] == "200.138.46.111");
+  REQUIRE(j["items"][0]["web_4xx"] == 3);
+  REQUIRE(j["items"][0]["web"].size() == 2);
+  REQUIRE(j["items"][0]["web"][0]["status"] == 404);
+  REQUIRE(j["items"][0]["web"][0]["path"] == "/wp-login.php?...");
+  REQUIRE(j["items"][0]["web"][1]["categories"] == "sensitive_probe");
+}
+
+TEST_CASE("web: the map's address detail says who owns the network, when the ASN database exists") {
+  std::string csv = "ip_start,ip_end,asn,organization\n";
+  for (int i = 0; i < 1500; ++i) csv += "20." + std::to_string(i / 256) + "." + std::to_string(i % 256) + ".0,20." + std::to_string(i / 256) + "." + std::to_string(i % 256) + ".255," + std::to_string(64000 + i) + ",Carrier\n";
+  csv += "200.138.46.0,200.138.46.255,64500,Example Hosting Ltda\n";
+  Lab lab(false, "it", csv);
+  Store::SourceDelta a, b;
+  a.ip = "200.138.46.111";
+  a.web_4xx = 1;
+  b.ip = "198.51.100.9";  // not in the database
+  b.web_4xx = 1;
+  REQUIRE(lab.store->recordSources("web01", {a, b}, 1990).ok());
+  const json j = json::parse(lab.call("GET", "/api/sources").body);
+  REQUIRE(j["geo"]["asn_available"] == true);
+  bool saw = false;
+  for (const auto& it : j["items"]) {
+    if (it["ip"] == "200.138.46.111") {
+      saw = true;
+      REQUIRE(it["asn"] == 64500);
+      REQUIRE(it["org"] == "Example Hosting Ltda");
+      REQUIRE(it["hosting"] == true);
+    }
+    if (it["ip"] == "198.51.100.9") REQUIRE_FALSE(it.contains("asn"));
+  }
+  REQUIRE(saw);
+  Lab plain(false);  // without the database nothing changes
+  REQUIRE(json::parse(plain.call("GET", "/api/sources").body)["geo"]["asn_available"] == false);
 }

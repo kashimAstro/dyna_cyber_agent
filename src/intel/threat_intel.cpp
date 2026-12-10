@@ -173,7 +173,11 @@ std::vector<ThreatIntel::Report> ThreatIntel::refresh(IHttpClient& http, int64_t
     } else {
       auto ranges = parseList(r.value().body);
       if (ranges.empty() && !onlyComments(r.value().body)) {
-        rep.message = "no addresses found in the download (format changed?): keeping the previous copy";
+        // Say what came back: an HTML page (a firewall or CDN block, a captive portal) looks very different from a changed format.
+        std::string head;
+        for (unsigned char ch : r.value().body.substr(0, 80)) head += (ch < 0x20 || ch > 0x7E) ? ' ' : static_cast<char>(ch);
+        rep.message = "no addresses found in the download (" + std::to_string(r.value().body.size()) + " bytes, starts with \"" + head +
+                      "\"; format changed or blocked on the way?): keeping the previous copy";
       } else {
         const std::string tmp = pathOf(c.name) + ".tmp";
         {

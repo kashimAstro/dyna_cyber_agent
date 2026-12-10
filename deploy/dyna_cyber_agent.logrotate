@@ -1,11 +1,15 @@
 /var/log/dyna_cyber_agent/*.log {
-    weekly
-    rotate 8
+    daily
+    # also when it grows fast (debug level): checked every time logrotate runs
+    maxsize 200M
+    rotate 14
     compress
     delaycompress
     missingok
     notifempty
-    # the agent keeps its log file open (append mode): copy and truncate, no restart needed
+    # the directory belongs to the service account, not to root: rotate as that account
+    su dyna_cyber_agent dyna_cyber_agent
+    # the agent keeps its log file open (append mode, every line flushed): copy and truncate, no restart or signal needed
     copytruncate
     create 0640 dyna_cyber_agent dyna_cyber_agent
 }

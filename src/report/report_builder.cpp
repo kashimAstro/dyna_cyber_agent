@@ -93,12 +93,13 @@ void place(Report& r, ReportItem&& it) {
   (isVulnFinding(it.finding) ? r.vuln_items : r.items).push_back(std::move(it));
 }
 
-void countOpen(Store& store, Report& r, int64_t period_from) {
+void countOpen(Store& store, Report& r, int64_t period_from, const ReportContext& ctx) {
   auto open = store.listFindings("open", 100000);
   if (!open) return;
-  r.open_total = open.value().size();
   std::set<std::string> packages;
   for (const auto& f : open.value()) {
+    if (ctx.visible && !ctx.visible(f.target)) continue;
+    ++r.open_total;
     auto a = store.latestAssessment(f.id);
     const Severity eff = effectiveSeverity(f, a && a.value() ? a.value() : std::nullopt);
     ++r.open_by_severity[static_cast<size_t>(eff)];
@@ -128,6 +129,8 @@ void attachIncidents(Store& store, Report& r, const ReportContext& ctx) {
   for (const auto* list : {&r.items, &r.carry_over}) for (const auto& it : *list) featured.insert(it.finding.id);
   std::set<int64_t> drop_from_items, drop_from_carry;
   for (const auto& inc : incs.value()) {
+    // an incident also tells which addresses and accounts its machines share: only when the account sees all of them
+    if (ctx.visible && (inc.targets.empty() || std::any_of(inc.targets.begin(), inc.targets.end(), [&](const auto& t) { return !t.is_string() || !ctx.visible(t.template get<std::string>()); }))) continue;
     if (std::none_of(inc.finding_ids.begin(), inc.finding_ids.end(), [&](int64_t id) { return featured.count(id) > 0; })) continue;
     IncidentView v;
     v.row = inc;
@@ -173,6 +176,7 @@ Result<Report> buildAlertReport(Store& store, const std::vector<Finding>& findin
   r.host_label = ctx.host_label;
   r.subject_prefix = ctx.subject_prefix;
   r.llm_enabled = ctx.llm_enabled;
+  r.scoped = static_cast<bool>(ctx.visible);
   r.generated_at = r.period_to = now;
   int64_t oldest = now;
   for (const auto& f : findings) {
@@ -183,7 +187,7 @@ Result<Report> buildAlertReport(Store& store, const std::vector<Finding>& findin
   }
   r.period_from = oldest;
   r.new_in_period = findings.size();
-  countOpen(store, r, oldest);
+  countOpen(store, r, oldest, ctx);
   finish(r, ctx);
   attachIncidents(store, r, ctx);
   return r;
@@ -196,6 +200,7 @@ Result<Report> buildDigestReport(Store& store, int64_t from, int64_t to, Severit
   r.host_label = ctx.host_label;
   r.subject_prefix = ctx.subject_prefix;
   r.llm_enabled = ctx.llm_enabled;
+  r.scoped = static_cast<bool>(ctx.visible);
   r.generated_at = to;
   r.period_from = from;
   r.period_to = to;
@@ -203,6 +208,7 @@ Result<Report> buildDigestReport(Store& store, int64_t from, int64_t to, Severit
   auto open = store.listFindings("open", 100000);
   if (!open) return err(open.error());
   for (const auto& f : open.value()) {
+    if (ctx.visible && !ctx.visible(f.target)) continue;
     ReportItem it = makeItem(store, f, from);
     if (it.is_new) ++r.new_in_period;
     if (it.effective < min_severity) continue;
@@ -210,15 +216,18 @@ Result<Report> buildDigestReport(Store& store, int64_t from, int64_t to, Severit
     if (isVulnFinding(it.finding) || it.is_new) place(r, std::move(it));
     else r.carry_over.push_back(std::move(it));
   }
-  countOpen(store, r, from);
-  if (auto n = store.countResolvedSince(from)) r.resolved_in_period = n.value();
+  countOpen(store, r, from, ctx);
+  if (!ctx.visible) {  // the count is not kept per machine
+    if (auto n = store.countResolvedSince(from)) r.resolved_in_period = n.value();
+  }
   finish(r, ctx);
   attachIncidents(store, r, ctx);
 
-  if (ctx.intel) r.intel_lines = ctx.intel(from, to);
+  if (ctx.intel && !ctx.visible) r.intel_lines = ctx.intel(from, to);
   auto health = store.collectorHealth(from);
   if (health) {
     for (const auto& h : health.value()) {
+      if (ctx.visible && !ctx.visible(h.target)) continue;
       HealthRow row;
       row.target = h.target;
       row.collector = h.collector;

@@ -34,6 +34,11 @@ void Enricher::apply(Snapshot& s) {
   if (s.collector == "logs") tagLogins(s);
 }
 
+std::optional<ThreatHit> Enricher::threatOf(const std::string& ip) const {
+  if (!intel_ || intel_->empty() || !publicIp(ip)) return std::nullopt;
+  return intel_->lookup(ip);
+}
+
 void Enricher::tagThreats(Snapshot& s) {
   if (intel_->empty()) return;
   auto mark = [&](Observation& o, const std::string& ip, bool attacker_context) {
@@ -50,7 +55,12 @@ void Enricher::tagThreats(Snapshot& s) {
       if (st == "ESTABLISHED" || st == "SYN_SENT") mark(o, o.data.value("remote_addr", std::string()), false);
     } else if (o.type == "log.auth.login") {
       mark(o, o.data.value("src_ip", std::string()), false);  // someone from a blocklisted address got in
-    } else if (o.type == "log.auth.bruteforce" || o.type == "log.auth.scan" || o.type == "log.web.attack" || o.type == "log.web.scan") {
+    } else if (o.type == "log.mail.login") {
+      mark(o, o.data.value("src_ip", std::string()), false);
+    } else if (o.type == "mail.header") {
+      mark(o, o.data.value("origin_ip", std::string()), true);
+    } else if (o.type == "log.auth.bruteforce" || o.type == "log.auth.scan" || o.type == "log.web.attack" || o.type == "log.web.scan" || o.type == "log.web.bruteforce" || o.type == "log.web.authfail" ||
+               o.type == "log.mail.bruteforce" || o.type == "log.mail.abuse" || o.type == "log.db.bruteforce" || o.type == "log.db.probe" || o.type == "log.db.injection" || o.type == "log.ti_contact") {
       mark(o, o.data.value("src_ip", std::string()), true);   // already an attack: the list only adds confidence
     }
   }
@@ -77,6 +87,13 @@ void Enricher::tagLogins(Snapshot& s) {
   if (!cfg_.travel) return;
   const int bucket = static_cast<int>((s.ts % 86400) / 3600 / 3);  // 3-hour slot of the day, UTC
   for (auto& o : s.observations) {
+    if (o.type == "log.mail.login") {  // country only: no travel history is kept for mailboxes
+      if (const auto g = locate(o.data.value("src_ip", std::string()))) {
+        o.data["cc"] = g->cc;
+        o.data["city"] = g->city;
+      }
+      continue;
+    }
     if (o.type != "log.auth.login") continue;
     const std::string user = o.data.value("user", std::string());
     const std::string ip = o.data.value("src_ip", std::string());

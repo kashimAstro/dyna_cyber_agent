@@ -3,6 +3,8 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <ctime>
+#include <map>
 #include <thread>
 #include <future>
 
@@ -62,6 +64,7 @@ Result<size_t> Agent::setup() {
         }
       }
       if (cname == "netflow" && !cfg_.analysis.beaconing && !cfg_.analysis.traffic_spikes) continue;
+      if (cname == "mailhdr" && tc.mail_dirs.empty()) continue;  // reads mail files: only when the administrator asked for it
       CollectorOptions co;
       co.store = store_.get();
       co.beaconing = cfg_.analysis.beaconing;
@@ -77,8 +80,11 @@ Result<size_t> Agent::setup() {
       co.vuln = vuln_ctx_;
       co.target = tc.name;
       co.log_paths = tc.log_paths;
+      co.mail_dirs = tc.mail_dirs;
+      co.mail_domains = tc.mail_domains;
       co.log_backfill_kb = tc.log_backfill_kb;
       co.log_templates = cfg_.analysis.log_templates;
+      co.log_services = cfg_.analysis.log_services;
       co.log_templates_per_cycle = cfg_.analysis.log_templates_per_cycle;
       co.state = state_.get();
       c->configure(co);
@@ -117,10 +123,61 @@ Snapshot Agent::execute(TargetRuntime& t, Job& j) {
       d.web_hits = o.data.value("web_hits", int64_t(0));
       d.web_4xx = o.data.value("web_4xx", int64_t(0));
       if (o.data.contains("users")) d.users_json = o.data["users"].dump();
+      if (o.data.contains("web") && o.data["web"].is_array()) d.web_json = o.data["web"].dump();
       if (!d.ip.empty()) deltas.push_back(std::move(d));
+    }
+    // Any contact from an address on a public threat list is reported, however few the requests: one observation
+    // per address and day, with what it touched on this machine (ssh, web, mail, database, dns).
+    std::map<std::string, nlohmann::json> contacts;
+    auto touch = [&](const std::string& ip, const std::string& svc, int64_t fail, int64_t ok, int64_t other) {
+      if (ip.empty()) return;
+      const auto hit = enricher_.threatOf(ip);
+      if (!hit) return;
+      auto& c = contacts[ip];
+      if (c.is_null()) c = {{"src_ip", ip}, {"services", nlohmann::json::object()}};
+      auto& sv = c["services"][svc];
+      sv["fail"] = sv.value("fail", int64_t(0)) + fail;
+      sv["ok"] = sv.value("ok", int64_t(0)) + ok;
+      sv["other"] = sv.value("other", int64_t(0)) + other;
+    };
+    for (const auto& d : deltas) {
+      touch(d.ip, "ssh", d.ssh_fail, d.ssh_ok, d.scans);
+      touch(d.ip, "web", d.web_4xx, 0, d.web_hits - d.web_4xx);
+    }
+    // the same for mail, database, DNS and web-login activity
+    std::vector<Store::ServiceDelta> sdeltas;
+    std::vector<Observation> rest2;
+    for (auto& o : rest) {
+      if (o.type != "log.svc_source") { rest2.push_back(std::move(o)); continue; }
+      if (hidden.excludesAddress(t.name, o.data.value("src_ip", std::string()))) continue;
+      Store::ServiceDelta d;
+      d.ip = o.data.value("src_ip", std::string());
+      d.service = o.data.value("service", std::string());
+      d.fail = o.data.value("fail", int64_t(0));
+      d.ok = o.data.value("ok", int64_t(0));
+      d.odd = o.data.value("odd", int64_t(0));
+      if (o.data.contains("users")) d.users_json = o.data["users"].dump();
+      if (!d.ip.empty() && !d.service.empty()) sdeltas.push_back(std::move(d));
+    }
+    for (const auto& d : sdeltas) touch(d.ip, d.service, d.fail, d.ok, d.odd);
+    rest = std::move(rest2);
+    {
+      std::time_t tt = static_cast<std::time_t>(s.ts);
+      std::tm tm {};
+      gmtime_r(&tt, &tm);
+      char day[16];
+      std::strftime(day, sizeof day, "%Y-%m-%d", &tm);
+      for (auto& [ip, c] : contacts) {
+        Observation o;
+        o.type = "log.ti_contact";
+        o.key = ip + "|" + day;
+        o.data = std::move(c);
+        rest.push_back(std::move(o));
+      }
     }
     s.observations = std::move(rest);
     if (auto r = store_->recordSources(t.name, deltas, s.ts); !r) spdlog::error("{}/logs: cannot record attack sources: {}", t.name, r.error());
+    if (auto r = store_->recordServices(t.name, sdeltas, s.ts); !r) spdlog::error("{}/logs: cannot record service sources: {}", t.name, r.error());
   }
   // Package installs/upgrades and the files each package owns go to their own tables (they would bloat the snapshot).
   if (s.collector == "packages") {
@@ -278,8 +335,18 @@ void Agent::run(const std::atomic<bool>& stop) {
     if (clock::now() >= next_prune) {
       const auto cutoff = std::chrono::system_clock::now() - std::chrono::hours(24 * cfg_.retention_days);
       const auto ts = std::chrono::duration_cast<std::chrono::seconds>(cutoff.time_since_epoch()).count();
-      if (auto r = store_->prune(ts)) spdlog::info("pruned {} old snapshot(s)", r.value());
+      const int64_t ok_ts = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() - 7LL * 86400;
+      if (auto r = store_->prune(ts, ok_ts)) spdlog::info("pruned {} old snapshot(s)", r.value());
       else spdlog::error("{}", r.error());
+      if (store_->fileSize() > (1LL << 30)) {  // the state kept is small by design: anything this big deserves a look
+        std::string big;
+        if (auto c = store_->tableCounts()) {
+          auto v = c.value();
+          std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+          for (size_t i = 0; i < v.size() && i < 4; ++i) big += (i ? ", " : "") + v[i].first + "=" + std::to_string(v[i].second);
+        }
+        spdlog::warn("database file is {} MB (largest tables: {})", store_->fileSize() >> 20, big);
+      }
       next_prune = clock::now() + std::chrono::hours(1);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500));

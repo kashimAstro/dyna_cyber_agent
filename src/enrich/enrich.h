@@ -17,6 +17,8 @@ class Enricher {
   void setThreatIntel(ThreatIntel* t) { intel_ = t; }
 
   void apply(Snapshot& s);
+  // Threat-list verdict for a public address (nothing for private ones or when no list is loaded).
+  std::optional<ThreatHit> threatOf(const std::string& ip) const;
 
   // Great-circle distance in kilometres.
   static double distanceKm(double lat1, double lon1, double lat2, double lon2);

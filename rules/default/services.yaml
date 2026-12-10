@@ -1,0 +1,523 @@
+# Rules for the services a server exposes besides SSH and the web server: mail (IMAP, POP3, SMTP), databases
+# (MySQL/MariaDB, PostgreSQL, Redis, MongoDB), DNS servers, and logins to web applications. The observations come
+# from the `logs` collector (log.mail.*, log.db.*, log.dns.*, log.web.bruteforce). Like the other log rules they are
+# folded per source address and per day: a long attack is one finding that keeps counting.
+
+# ---- mail ------------------------------------------------------------------------------------------------------
+
+- id: MAIL-001
+  title: Brute-force login attempts against the mail server
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.001]
+  description: >
+    Many failed IMAP, POP3 or SMTP logins from one address inside a few minutes: someone is guessing mailbox passwords.
+  remediation: >
+    Block the address (fail2ban has ready-made filters for dovecot and postfix), require strong passwords or
+    two-factor authentication on the mailboxes, and check whether any login from this address succeeded.
+  match:
+    type: log.mail.bruteforce
+    tags_any: [external_ip]
+
+- id: MAIL-002
+  title: Mailbox login succeeded after repeated failures from the same address
+  severity: critical
+  cwe: [CWE-307]
+  mitre: [T1110, T1078]
+  description: >
+    An address that failed to log in to a mail service several times then logged in successfully: the guessing
+    attack probably worked and the mailbox is in the hands of someone else.
+  remediation: >
+    Change the mailbox password at once and end its sessions, check its forwarding rules and filters (attackers
+    add a rule that copies every message to them), look at what was sent from it since the login, and block the address.
+  match:
+    type: log.mail.bruteforce
+    tags_any: [success_after_failures]
+
+- id: MAIL-003
+  title: Password spraying across many mailboxes
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.003]
+  description: >
+    One address tried five or more different mailbox names against the mail server: account discovery or password spraying.
+  remediation: Block the address and review which of the tried names are real mailboxes.
+  match:
+    type: log.mail.bruteforce
+    tags_any: [many_users]
+
+- id: MAIL-004
+  title: Mailbox accessed from a country it was never accessed from
+  severity: medium
+  mitre: [T1078]
+  description: >
+    This mailbox has a history of being read from certain countries (learned during the baseline) and this login
+    comes from a new one.
+  remediation: Confirm with the owner (travel, new VPN, new phone). If they cannot explain it, treat the password as compromised.
+  match:
+    type: log.mail.login
+    drift: auth.country
+
+- id: MAIL-005
+  title: Mailbox accessed from an address on a threat-intelligence list
+  severity: high
+  mitre: [T1078]
+  description: >
+    A mail login came from an address that appears in a blocklist of known attackers or command-and-control servers.
+  remediation: >
+    Treat the mailbox as compromised: change the password, check its rules and sent mail, block the address.
+  match:
+    type: log.mail.login
+    tags_any: [ti_malicious, ti_known_attacker, ti_c2]
+
+- id: MAIL-006
+  title: Attempts to use the mail server as an open relay
+  severity: medium
+  cwe: [CWE-284]
+  mitre: [T1584]
+  description: >
+    One address repeatedly asked the SMTP server to deliver mail for other domains ("Relay access denied"). The
+    server refused, but a misconfiguration would let spam through under your name.
+  remediation: Check with a relay test that the server really refuses relaying, and block the address if it persists.
+  match:
+    type: log.mail.abuse
+    tags_any: [relay_attempt]
+
+- id: MAIL-007
+  title: Mailbox address harvesting
+  severity: low
+  mitre: [T1589.002]
+  description: >
+    One address tried many recipients that do not exist ("User unknown"): a dictionary attack to collect valid mailboxes for spam or phishing.
+  remediation: Block the address; consider rate limits on rejected recipients (postfix smtpd_error_sleep_time, anvil).
+  match:
+    type: log.mail.abuse
+    tags_any: [address_harvesting]
+
+- id: MAIL-008
+  title: Many mail connections rejected from one address
+  severity: low
+  mitre: [T1566]
+  description: >
+    The SMTP server rejected a large number of messages from one address (listed on a spam blocklist, bad HELO, unknown sender).
+  remediation: Nothing to do if the server rejected them; block the address if the volume bothers you.
+  match:
+    type: log.mail.abuse
+    tags_any: [external_ip]
+
+- id: MAIL-009
+  title: Mail failing SPF checks
+  severity: low
+  mitre: [T1566.001, T1672]
+  description: >
+    The mail server logged messages whose sender domain does not authorise the sending address (SPF fail). It is the
+    classic mark of a spoofed sender; when the domain is your own, someone is sending mail pretending to be you.
+  remediation: >
+    If the domain is yours, publish a strict SPF record and DMARC policy (p=quarantine or p=reject). If it is
+    someone else's, make sure your server rejects SPF failures instead of only logging them.
+  match:
+    type: log.mail.authcheck
+    tags_any: [spf_fail]
+
+- id: MAIL-010
+  title: Mail failing DKIM or DMARC checks
+  severity: low
+  mitre: [T1566.001, T1672]
+  description: >
+    The mail server logged messages whose DKIM signature is broken or that failed the domain's DMARC policy: the message was
+    altered on the way or the sender is not who the From line says.
+  remediation: Check how the policy is applied (reject, quarantine or only report) and, for your own domain, the DKIM keys.
+  match:
+    type: log.mail.authcheck
+    tags_any: [dkim_fail, dmarc_fail]
+
+# ---- databases -------------------------------------------------------------------------------------------------
+
+- id: DB-001
+  title: Brute-force login attempts against the database
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.001]
+  description: >
+    Many failed database logins from one address inside a few minutes. If the address is outside your network the
+    database is reachable from the internet, which is a problem on its own.
+  remediation: >
+    Close the database port to the outside (firewall, bind-address / listen_addresses on localhost or the private
+    network), use strong passwords, and block the address.
+  match:
+    type: log.db.bruteforce
+    tags_any: [external_ip]
+
+- id: DB-002
+  title: Brute force against a database administrator account
+  severity: high
+  cwe: [CWE-307]
+  mitre: [T1110.001, T1078]
+  description: >
+    The failed logins target an administrator account (root, postgres, admin, sa) of the database.
+  remediation: Make sure those accounts cannot log in from the network at all, and check that none of the attempts succeeded.
+  match:
+    type: log.db.bruteforce
+    tags_any: [admin_targeted]
+    where:
+      - {field: failures, op: gt, value: 15}
+
+- id: DB-003
+  title: SQL injection reaches the database
+  severity: high
+  cwe: [CWE-89]
+  mitre: [T1190]
+  description: >
+    The database logged statements with injection patterns (UNION SELECT, tautologies, sleep(), stacked queries, schema
+    probing). The web application passes unsanitised input to the database; the rewritten statement is in the evidence
+    (literals removed).
+  remediation: >
+    Find the page that builds the query and switch it to parameterised statements; check the web access log around the
+    same time for the source and the URL; make sure the database account of the application has minimal privileges.
+  match:
+    type: log.db.injection
+    tags_any: [sqli_union, sqli_boolean, sqli_time, sqli_comment, sqli_stacked, sqli_meta]
+
+- id: DB-004
+  title: Many database syntax errors
+  severity: low
+  cwe: [CWE-89]
+  mitre: [T1190]
+  description: >
+    The database logged an unusual number of syntax errors in a short time. Someone probing a vulnerable parameter
+    with quotes and fragments produces exactly this.
+  remediation: Read the failing statements in the database log and find where the application builds them; look at the web access log for the same time.
+  match:
+    type: log.db.injection
+    tags_any: [many_syntax_errors]
+
+- id: DB-005
+  title: Redis received an HTTP request (cross-protocol attack)
+  severity: high
+  cwe: [CWE-918]
+  mitre: [T1190]
+  description: >
+    Redis logged that someone sent it POST or Host: commands. It is an attempt to use a browser or a vulnerable web
+    application to write to Redis (and from there to the filesystem or cron).
+  remediation: Bind Redis to localhost or a private address, set a password and protected-mode, and rename or disable CONFIG.
+  match:
+    type: log.db.probe
+    tags_any: [cross_protocol]
+
+- id: DB-006
+  title: Database blocked a host for repeated connection errors
+  severity: low
+  mitre: [T1046]
+  description: >
+    A host was blocked by the database because of many connection errors: a scan or a broken client.
+  remediation: Find out whether the host is yours; if not, close the database port to it.
+  match:
+    type: log.db.probe
+    tags_any: [host_blocked]
+
+# ---- DNS -------------------------------------------------------------------------------------------------------
+
+- id: DNS-001
+  title: The DNS server saw signs of cache poisoning or spoofed replies
+  severity: high
+  cwe: [CWE-345]
+  mitre: [T1557, T1584.002]
+  description: >
+    The resolver logged unexpected or mismatching replies (wrong ID, unwanted reply, spoofing). This is what an attempt to
+    inject false answers into the cache looks like. The evidence has the log line.
+  remediation: >
+    Enable DNSSEC validation, use source-port randomisation (default in current versions), restrict who may query the
+    server, and check that the answers for your important names (updates, mail, bank) are the right ones.
+  match:
+    type: log.dns.anomaly
+    tags_any: [poisoning_hint]
+
+- id: DNS-002
+  title: DNS rebinding attempt
+  severity: medium
+  cwe: [CWE-350]
+  mitre: [T1557]
+  description: >
+    The resolver refused a reply that sends an external name to a private address (DNS rebinding), the trick used to reach
+    internal services through a browser.
+  remediation: Keep rebinding protection on (stop-dns-rebind in dnsmasq, private-address in unbound) and look at which name was asked for.
+  match:
+    type: log.dns.anomaly
+    tags_any: [rebinding]
+
+- id: DNS-003
+  title: DNSSEC validation failures
+  severity: medium
+  cwe: [CWE-345]
+  mitre: [T1557]
+  description: >
+    The resolver could not validate signed answers. Causes are a misconfigured zone, a broken clock, or someone altering the answers on the way.
+  remediation: Check the zone with a DNSSEC debugger and the system clock; if the failures concern names that were fine before, investigate the network path.
+  match:
+    type: log.dns.anomaly
+    tags_any: [dnssec_failure]
+
+- id: DNS-004
+  title: Queries refused to outside clients
+  severity: low
+  mitre: [T1498.002]
+  description: >
+    The DNS server refused recursive queries from clients it does not serve. Outsiders look for open resolvers to use in amplification attacks.
+  remediation: Restrict recursion to your own networks (allow-recursion / access-control); nothing else to do if the refusals are the only effect.
+  match:
+    type: log.dns.anomaly
+    tags_any: [refused]
+
+- id: DNS-005
+  title: Possible DNS tunnel
+  severity: high
+  mitre: [T1071.004, T1048.003]
+  description: >
+    One client sends many queries with very long names or of the NULL type, the shape of data smuggled out (or commands
+    smuggled in) through DNS. The client and a sample name are in the evidence.
+  remediation: Find the process on that client that makes the queries (netstat/ss, auditd) and block outbound DNS from everything but your resolver.
+  match:
+    type: log.dns.anomaly
+    tags_any: [tunnel_hint]
+
+- id: DNS-006
+  title: Flood of ANY queries from one client
+  severity: medium
+  mitre: [T1498.002]
+  description: >
+    A client sent a large number of ANY queries: the standard request of DNS amplification attacks.
+  remediation: Limit ANY responses (minimal-any in BIND, rate limiting) and block the client.
+  match:
+    type: log.dns.anomaly
+    tags_any: [amplification_hint]
+
+# ---- logins to web applications --------------------------------------------------------------------------------
+
+- id: LOG-070
+  title: Brute-force login attempts against a web application
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.001]
+  description: >
+    Many POST requests to a login page (wp-login.php, xmlrpc.php, /login, ...) from one address inside a few minutes.
+    The access log has no request body, so the evidence counts requests and answers.
+  remediation: >
+    Rate-limit or block the address (fail2ban, nginx limit_req, a WAF), enable two-factor authentication and lock out
+    accounts after repeated failures; if the application is WordPress, disable xmlrpc.php when it is not needed.
+  match:
+    type: log.web.bruteforce
+    tags_any: [external_ip]
+    where:
+      - {field: scope, op: equals, value: single}
+
+- id: LOG-071
+  title: Web login brute force that was answered with a redirect
+  severity: high
+  cwe: [CWE-307]
+  mitre: [T1110, T1078]
+  description: >
+    After many login attempts from one address the application answered with a redirect, which is how most applications
+    reply to a successful login (WordPress answers a failure with 200 and a success with 302).
+  remediation: Check the application log for a successful login from this address, change the password of that account and look at what it did afterwards.
+  match:
+    type: log.web.bruteforce
+    tags_any: [possible_success]
+
+- id: LOG-072
+  title: Distributed brute force against a login page
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.004]
+  description: >
+    Many different addresses are posting to the same login page at the same time: a botnet spreading its attempts so no single address looks loud.
+  remediation: Rate-limit the login by page instead of by address, add a CAPTCHA or two-factor authentication, and consider a WAF.
+  match:
+    type: log.web.bruteforce
+    tags_any: [distributed]
+
+- id: LOG-073
+  title: Cross-site scripting attempt
+  severity: low
+  cwe: [CWE-79]
+  mitre: [T1189]
+  description: >
+    A request contains script tags, event handlers or javascript: URLs, as used to test or exploit XSS.
+  remediation: Make sure the application escapes output and sends a Content-Security-Policy; block the source if it persists.
+  match:
+    type: log.web.attack
+    tags_any: [web_xss]
+
+- id: LOG-074
+  title: Server-side request forgery attempt
+  severity: medium
+  cwe: [CWE-918]
+  mitre: [T1190]
+  description: >
+    A request carries an internal address or a cloud metadata URL (169.254.169.254) as a parameter, trying to make the server fetch it for the attacker.
+  remediation: >
+    Restrict what the application may fetch, require IMDSv2 on cloud machines, and check outbound connections from the web server to internal addresses.
+  match:
+    type: log.web.attack
+    tags_any: [web_ssrf]
+
+- id: LOG-075
+  title: NoSQL injection attempt
+  severity: medium
+  cwe: [CWE-943]
+  mitre: [T1190]
+  description: A request carries MongoDB-style operators ($ne, $gt, $where, $regex) in its parameters, used to bypass logins and extract data.
+  remediation: Validate the type of every input before it reaches the query and refuse objects where strings are expected.
+  match:
+    type: log.web.attack
+    tags_any: [web_nosqli]
+
+- id: LOG-076
+  title: Repeated failed HTTP authentication (htaccess / auth_basic)
+  severity: medium
+  cwe: [CWE-307]
+  mitre: [T1110.001]
+  description: >
+    One address failed the HTTP password prompt of the web server several times in a few minutes (a protected directory,
+    an .htaccess or auth_basic area). The error log names the accounts that were tried and whether the password was wrong
+    or the account does not exist (the evidence shows both counts: many unknown accounts mean guessing, a few wrong
+    passwords on a real account mean someone who knows the name).
+  remediation: >
+    Check whether the address is yours or a colleague's. Otherwise block it (fail2ban has a ready filter for this),
+    restrict the protected area by address or put it behind a VPN, and change the password of any real account named in the evidence.
+  match:
+    type: log.web.authfail
+    tags_any: [external_ip]
+
+# ---- local DNS configuration (collector `dns`) ---------------------------------------------------------------------
+
+- id: DNS-010
+  title: New DNS resolver outside the usual public ones
+  severity: medium
+  cwe: [CWE-350]
+  mitre: [T1557, T1565.001]
+  description: >
+    The system now asks a public DNS server that is not one of the well-known resolvers (Cloudflare, Google, Quad9,
+    OpenDNS, AdGuard...) and was not in the baseline. Whoever controls the resolver controls where every name leads.
+  remediation: >
+    Check who changed /etc/resolv.conf (or the network manager / DHCP settings) and why. If it is your provider's
+    resolver, accept the finding; if not, restore the configuration and look for the process that changed it.
+  match:
+    type: dns.resolver
+    drift: net.dns
+    tags_any: [public_resolver_unknown]
+
+- id: DNS-011
+  title: /etc/hosts redirects a well-known service
+  severity: high
+  cwe: [CWE-345]
+  mitre: [T1565.001, T1584.002]
+  description: >
+    /etc/hosts pins the name of a well-known service (a distribution mirror, a code host, a big vendor) to a fixed
+    address. Malware uses it to send updates and logins to a server of its own.
+  remediation: Read the entry in the evidence. Remove it unless you put it there on purpose, and find out who edited the file and when.
+  match:
+    type: dns.override
+    tags_any: [hosts_override]
+
+- id: DNS-012
+  title: The local DNS server answers with a made-up address for a well-known service
+  severity: high
+  cwe: [CWE-345]
+  mitre: [T1565.001, T1584.002]
+  description: >
+    A dnsmasq directive (address=, host-record=) overrides the answer for a well-known service. On a router or
+    gateway that is a classic DNS hijack: every client behind it is sent to the address in the evidence.
+  remediation: Check the directive in the evidence and who wrote the configuration file; remove it if it is not yours.
+  match:
+    type: dns.override
+    tags_any: [dnsmasq_override]
+
+- id: DNS-013
+  title: Unusual module in the name-service order
+  severity: medium
+  mitre: [T1574, T1556]
+  description: >
+    The "hosts:" line of /etc/nsswitch.conf lists a module that is not one of the usual ones. A rogue module is
+    asked first and can answer any name with any address.
+  remediation: Compare the line with the distribution default and check the library that provides the module.
+  match:
+    type: dns.nss
+    tags_any: [unusual_module]
+
+# ---- mail headers (collector `mailhdr`, opt-in) ---------------------------------------------------------------------
+
+- id: MAILH-001
+  title: Mail sent as your own domain that fails the checks
+  severity: high
+  cwe: [CWE-290]
+  mitre: [T1566, T1656]
+  description: >
+    A message arrived claiming to be from one of your own domains but failing SPF or DMARC (or without any
+    authentication): somebody is impersonating your staff, typically to ask for money or credentials.
+  remediation: >
+    Look at the origin address in the evidence, warn the recipient, and make the domain unspoofable: strict SPF, DKIM
+    signing, and a DMARC policy of quarantine or reject.
+  match:
+    type: mail.header
+    tags_any: [spoofs_own_domain]
+
+- id: MAILH-002
+  title: Mail from a domain that imitates yours
+  severity: medium
+  cwe: [CWE-290]
+  mitre: [T1566, T1583.001]
+  description: >
+    The sender's domain is one character away from one of your own domains (examp1e.com for example.com) or is the
+    same name on another top-level domain. Registered to deceive.
+  remediation: Warn the recipients, report the domain to its registrar, and block it on the mail server.
+  match:
+    type: mail.header
+    tags_any: [lookalike_domain]
+
+- id: MAILH-003
+  title: Display name carrying a different address
+  severity: medium
+  cwe: [CWE-290]
+  mitre: [T1566.001]
+  description: >
+    The "From" line shows a name that contains an address of one domain but the message really comes from another.
+    Mail programs often show only the name, so the recipient sees the address of someone they trust.
+  remediation: Warn the recipient; if it repeats from the same domain, block it.
+  match:
+    type: mail.header
+    tags_any: [display_name_spoof]
+
+- id: MAILH-004
+  title: Sender address hidden behind a relay
+  severity: low
+  mitre: [T1090]
+  description: >
+    The message carries an X-Originating-IP that is not the address which delivered it to this server: the real
+    origin was masked by a relay or a webmail gateway.
+  remediation: Informative on its own. Look at it together with the other findings for the same sender.
+  match:
+    type: mail.header
+    tags_any: [origin_ip_mismatch]
+
+- id: MAILH-005
+  title: Sender, bounce address and reply address all differ
+  severity: medium
+  cwe: [CWE-290]
+  mitre: [T1566, T1656]
+  description: >
+    Replies are sent to a domain different from the one in the From line, and the bounce address or the
+    authentication does not match either: the pattern of business-email-compromise and phishing messages.
+  remediation: Check the message with the recipient before anyone replies or pays; block the reply-to domain if it is malicious.
+  match:
+    type: mail.header
+    tags_any: [reply_chain_mismatch]
+
+- id: MAILH-006
+  title: Sender domain written with international characters
+  severity: low
+  mitre: [T1566, T1583.001]
+  description: A domain in punycode (xn--) can imitate a well-known one with look-alike letters from another alphabet.
+  remediation: Read the domain in the evidence decoded; block it if it imitates one you know.
+  match:
+    type: mail.header
+    tags_any: [idn_domain]

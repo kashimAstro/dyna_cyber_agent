@@ -1,0 +1,67 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          dyna_cyber_agent
+# Required-Start:    $remote_fs $network $syslog
+# Required-Stop:     $remote_fs $network $syslog
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: dyna_cyber_agent security monitor (read-only)
+# Description:       SysV init script for systems without systemd. Install it as /etc/init.d/dyna_cyber_agent.
+### END INIT INFO
+
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+NAME=dyna_cyber_agent
+DAEMON=/usr/bin/dyna_cyber_agent
+CONFIG=/etc/dyna_cyber_agent/agent.yaml
+RUNUSER=dyna_cyber_agent
+PIDFILE=/var/run/$NAME.pid
+STDERR_LOG=/var/log/dyna_cyber_agent/console.log     # only what the agent prints before/besides its own log_file
+
+# Optional overrides: DAEMON, CONFIG, RUNUSER
+[ -r /etc/default/$NAME ] && . /etc/default/$NAME
+
+[ -x "$DAEMON" ] || exit 5
+
+# HOME only matters to the ssh client; keys and known_hosts are given explicitly in the config.
+export HOME=/var/lib/dyna_cyber_agent
+umask 027
+
+running() {
+  start-stop-daemon --status --pidfile "$PIDFILE" --exec "$DAEMON" >/dev/null 2>&1
+}
+
+do_start() {
+  if running; then echo "$NAME is already running"; return 0; fi
+  # A broken configuration or rule must be reported here, not discovered later in a log nobody reads.
+  if ! su -s /bin/sh -c "$DAEMON --config $CONFIG --check" "$RUNUSER" >/dev/null 2>&1; then
+    echo "$NAME: configuration check failed; run: su -s /bin/sh -c '$DAEMON --config $CONFIG --check' $RUNUSER"
+    return 1
+  fi
+  start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" --chuid "$RUNUSER" \
+    --exec /bin/sh -- -c "exec $DAEMON --config $CONFIG >>$STDERR_LOG 2>&1"
+  # The lock inside state_dir makes a second instance exit at once: give it a moment, then check.
+  sleep 2
+  if running; then return 0; fi
+  echo "$NAME did not stay up; see $STDERR_LOG"
+  return 1
+}
+
+do_stop() {
+  running || { echo "$NAME is not running"; return 0; }
+  start-stop-daemon --stop --retry TERM/30/KILL/5 --pidfile "$PIDFILE"
+  rm -f "$PIDFILE"
+}
+
+case "$1" in
+  start)   echo "Starting $NAME"; do_start ;;
+  stop)    echo "Stopping $NAME"; do_stop ;;
+  restart) echo "Restarting $NAME"; do_stop; do_start ;;
+  reload|force-reload)
+    # SIGHUP reloads the rules only; targets and the rest of the configuration need a restart.
+    running || { echo "$NAME is not running"; exit 7; }
+    start-stop-daemon --stop --signal HUP --pidfile "$PIDFILE" ;;
+  status)
+    if running; then echo "$NAME is running (pid $(cat "$PIDFILE"))"; exit 0; fi
+    echo "$NAME is not running"; exit 3 ;;
+  *) echo "Usage: $0 {start|stop|restart|reload|status}"; exit 2 ;;
+esac

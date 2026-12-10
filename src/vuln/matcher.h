@@ -31,8 +31,9 @@ std::optional<std::string> osvEcosystem(const OsRelease& os);
 //    backport fixes without changing the upstream version, so this over-reports on them; every such match is
 //    tagged `upstream_version_match` and rated by the rules below the accurate kind.
 //
-// Output is a snapshot's worth of observations: one `vuln.match` per (CVE, source package) worth reading, and one
-// `vuln.summary` with the totals (lower-scored matches are counted, not listed).
+// Output is a snapshot's worth of observations: one `vuln.match` per (CVE, source package) worth reading, one
+// `vuln.summary` with the totals (lower-scored matches are counted, not listed) and, when the answer has a blind spot,
+// `vuln.coverage` observations saying which (so "nothing found" is never mistaken for "nothing checked").
 class VulnMatcher {
  public:
   VulnMatcher(VulnDb& db, IHttpClient* http, VulnConfig cfg, FeedSync* fetcher = nullptr, std::function<int64_t()> now = nullptr);
@@ -45,7 +46,8 @@ class VulnMatcher {
     std::vector<std::string> binaries;
   };
   struct Hit {
-    std::string cve, source, version, fixed, origin;  // origin: osv | cpe
+    std::string cve, source, version, fixed, origin;  // origin: osv | cpe | kev (CISA product name only)
+    bool version_in_nvd_range = false;               // kev origin: NVD ranges exist and contain the installed version
     std::vector<std::string> advisories;
     std::optional<double> osv_score;
     std::string osv_priority;
@@ -54,6 +56,8 @@ class VulnMatcher {
 
   void matchOsv(const std::vector<Unit>& units, const std::string& eco, std::vector<Hit>& hits, std::vector<std::string>& warnings, bool& failed);
   void matchCpe(const Inventory& inv, const std::vector<Unit>& units, std::vector<Hit>& hits);
+  // `vuln.coverage` observations: what this machine's result can NOT be trusted for (stale feeds, uncovered OS, failed OSV, nothing matched at all).
+  std::vector<Observation> coverage(const Inventory& inv, bool osv_eligible, bool osv_used, bool osv_failed, bool cpe_used);
 
   VulnDb& db_;
   IHttpClient* http_;

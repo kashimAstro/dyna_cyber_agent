@@ -13,6 +13,10 @@ struct sqlite3;
 
 namespace agent {
 
+// The message of the last SQLite error on `db`, with the codes that tell WHICH kind of "disk I/O error" it is
+// (extended result code and the errno of the failed system call).
+std::string dbError(sqlite3* db);
+
 // Agent-side state (snapshots). Lives on the machine running the agent, never on the target.
 class Store {
  public:
@@ -24,7 +28,10 @@ class Store {
   Result<int64_t> save(const Snapshot& s);
   // Latest snapshot of a collector that did not fail.
   Result<std::optional<Snapshot>> latest(const std::string& target, const std::string& collector);
-  Result<size_t> prune(int64_t older_than_ts);
+  // Drops history older than `older_than_ts`. Rows of successful runs are thinned earlier, at `ok_older_than_ts` (0: no
+  // thinning): they only feed the health counters. The newest good run of every collector and any run whose observations
+  // a later run still points to are never removed. Returns the number of snapshot rows deleted.
+  Result<size_t> prune(int64_t older_than_ts, int64_t ok_older_than_ts = 0);
 
   // --- baseline ---------------------------------------------------------
   struct BaselineMeta {
@@ -85,15 +92,50 @@ class Store {
   Result<std::vector<Notification>> listNotifications(size_t limit);
 
   // --- attack sources: every address that touched a target (login attempts, scans, web probes) -----------------
+  // A request an address made to the web server (failed or attack-looking), merged by status + method + path.
+  struct WebSample {
+    int status = 0;
+    std::string method, path, ua, categories;
+    int64_t count = 0;
+  };
   struct SourceDelta {
     std::string ip, users_json = "[]";
     int64_t ssh_fail = 0, ssh_ok = 0, scans = 0, web_hits = 0, web_4xx = 0;
+    std::string web_json = "[]";  // last on purpose: callers initialise the fields above positionally
   };
   struct SourceRow {
     std::string ip;
     int64_t first_ts = 0, last_ts = 0, ssh_fail = 0, ssh_ok = 0, scans = 0, web_hits = 0, web_4xx = 0;
     std::vector<std::string> targets, users;
+    std::vector<WebSample> web;  // the most frequent distinct requests (at most kSourceWebSamples)
   };
+  // Mail, database, DNS and web-login activity per address (the same idea as sources, for the services besides SSH and the web server).
+  struct ServiceDelta {
+    std::string ip, service, users_json = "[]";  // service: mail | db | dns | weblogin
+    int64_t fail = 0, ok = 0, odd = 0;
+  };
+  struct ServiceRow {
+    std::string ip, service;
+    int64_t first_ts = 0, last_ts = 0, fail = 0, ok = 0, odd = 0;
+    std::vector<std::string> targets, users;
+  };
+  struct ServiceDay {
+    std::string day, service;
+    int64_t fail = 0, ok = 0, odd = 0, addresses = 0;
+  };
+  Result<size_t> recordServices(const std::string& target, const std::vector<ServiceDelta>& deltas, int64_t ts);
+  Result<std::vector<ServiceRow>> listServices(int64_t since, const std::string& target, size_t limit);
+  Result<std::vector<ServiceDay>> serviceTimeline(int64_t since, const std::string& target);
+
+  // Everything one address (or, with an empty `ip`, every address) did, by machine and service (ssh, web, mail, db, dns, weblogin),
+  // optionally split by day. fail = refused/failed attempts, ok = successes, other = scans, requests, odd events.
+  struct ActivityRow {
+    std::string ip, target, day, service;  // day is empty unless by_day
+    int64_t fail = 0, ok = 0, other = 0, first_ts = 0, last_ts = 0;
+  };
+  Result<std::vector<ActivityRow>> activity(int64_t since, const std::string& ip, bool by_day, size_t limit);
+
+  static constexpr size_t kSourceWebSamples = 8;
   // Adds counters (not replaces): the collector reports what happened since its previous report.
   Result<size_t> recordSources(const std::string& target, const std::vector<SourceDelta>& deltas, int64_t ts);
   // Totals per address since `since` (0 = everything), busiest first; `target` empty = all targets.
@@ -208,6 +250,32 @@ class Store {
   // Resolves the open findings that an exclusion now covers; returns how many.
   Result<size_t> resolveExcluded(const ExclusionSet& set, int64_t now);
 
+  // --- console users (web logins) ---
+  struct WebUser {
+    std::string name;                  // lowercase, unique
+    std::string role = "viewer";       // viewer | operator
+    bool all_machines = true;
+    std::vector<std::string> machines; // meaningful when !all_machines
+    std::string password_hash;         // "pbkdf2-sha256$..." (never the password)
+    bool disabled = false;
+    int64_t created_at = 0, last_login = 0;
+  };
+  // False when a user with that name exists.
+  Result<bool> createWebUser(const WebUser& u);
+  Result<std::optional<WebUser>> getWebUser(const std::string& name);
+  Result<std::vector<WebUser>> listWebUsers();
+  // Only the fields that are set change. False when there is no such user.
+  struct WebUserPatch {
+    std::optional<std::string> role;
+    std::optional<bool> all_machines;
+    std::optional<std::vector<std::string>> machines;
+    std::optional<bool> disabled;
+    std::optional<std::string> password_hash;
+  };
+  Result<bool> updateWebUser(const std::string& name, const WebUserPatch& patch);
+  Result<bool> deleteWebUser(const std::string& name);
+  Result<bool> touchWebUserLogin(const std::string& name, int64_t ts);
+
   // --- maintenance ---
   // Rows per table of the agent's database (for the settings page).
   Result<std::vector<std::pair<std::string, int64_t>>> tableCounts();
@@ -218,7 +286,7 @@ class Store {
     int64_t rows_deleted = 0;
   };
   // Empties the agent's database (everything it learned and found) after saving a copy next to it. The vulnerability database,
-  // the threat lists and the location database are separate files and stay. keep_exclusions keeps the filters.
+  // the threat lists and the location database are separate files and stay, and so do the console users. keep_exclusions keeps the filters.
   Result<ResetResult> resetAll(bool keep_exclusions, int64_t now);
 
   Result<std::vector<Finding>> findingsActive(int64_t from, int64_t to, const std::string& target, size_t limit);
@@ -226,6 +294,9 @@ class Store {
  private:
   explicit Store(sqlite3* db) : db_(db) {}
   Result<bool> exec(const char* sql);
+  void migrateLayout();
+  // One-off: a database written by a version that kept every run's observations is replaced by a compact copy.
+  static bool rebuildLegacyFile(const std::string& path);
 
   sqlite3* db_;
   std::string path_;

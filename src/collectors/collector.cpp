@@ -9,6 +9,11 @@
 #include "collectors/netflow_collector.h"
 #include "collectors/network_collector.h"
 #include "collectors/packages_collector.h"
+#include "collectors/container_collector.h"
+#include "collectors/dns_collector.h"
+#include "collectors/mailhdr_collector.h"
+#include "collectors/hardening_collector.h"
+#include "collectors/correlation_collector.h"
 #include "collectors/peer_collector.h"
 #include "collectors/persistence_collector.h"
 #include "collectors/process_collector.h"
@@ -30,12 +35,17 @@ std::unique_ptr<ICollector> makeCollector(const std::string& name) {
   if (name == "packages") return std::make_unique<PackagesCollector>();
   if (name == "vulns") return std::make_unique<VulnCollector>();
   if (name == "peers") return std::make_unique<PeerCollector>();
+  if (name == "hardening") return std::make_unique<HardeningCollector>();
+  if (name == "containers") return std::make_unique<ContainerCollector>();
+  if (name == "correlation") return std::make_unique<CorrelationCollector>();
   if (name == "crossview") return std::make_unique<CrossViewCollector>();
   if (name == "netflow") return std::make_unique<NetflowCollector>();
+  if (name == "dns") return std::make_unique<DnsCollector>();
+  if (name == "mailhdr") return std::make_unique<MailHeaderCollector>();
   return nullptr;
 }
 
-std::vector<std::string> collectorNames() { return {"processes", "network", "users", "logs", "persistence", "system", "files", "integrity", "packages", "vulns", "peers", "crossview", "netflow"}; }
+std::vector<std::string> collectorNames() { return {"processes", "network", "users", "logs", "persistence", "system", "files", "integrity", "packages", "vulns", "peers", "containers", "hardening", "correlation", "crossview", "netflow", "dns", "mailhdr"}; }
 
 Snapshot runCollector(ICollector& collector, ITransport& transport, const std::string& target) {
   Snapshot s;

@@ -1,23 +1,175 @@
 #!/bin/sh
-# Creates the service account and the directories; never touches an existing configuration.
+# Creates the service account, the directories and the permissions, registers the service for the init system in use
+# (systemd or SysV) and prints what is left to do. It never touches an existing configuration and never starts the
+# service: the configuration has to be completed first.
 set -e
+NAME=dyna_cyber_agent
+SHARE=/usr/share/dyna_cyber_agent
+ETC=/etc/dyna_cyber_agent
+
 if [ "$1" = "configure" ]; then
-  if ! getent passwd dyna_cyber_agent >/dev/null; then
-    adduser --system --group --home /var/lib/dyna_cyber_agent --no-create-home --shell /usr/sbin/nologin dyna_cyber_agent >/dev/null
+  # --- account and directories ---------------------------------------------------------------------------------
+  if ! getent passwd $NAME >/dev/null; then
+    adduser --system --group --home /var/lib/$NAME --no-create-home --shell /usr/sbin/nologin $NAME >/dev/null
   fi
-  install -d -o dyna_cyber_agent -g dyna_cyber_agent -m 0750 /var/lib/dyna_cyber_agent /var/log/dyna_cyber_agent
-  install -d -o root -g dyna_cyber_agent -m 0750 /etc/dyna_cyber_agent /etc/dyna_cyber_agent/keys
-  if [ ! -e /etc/dyna_cyber_agent/rules ]; then
-    cp -r /usr/share/dyna_cyber_agent/rules /etc/dyna_cyber_agent/rules
+  install -d -o $NAME -g $NAME -m 0750 /var/lib/$NAME /var/log/$NAME
+  install -d -o root -g $NAME -m 0750 $ETC
+  install -d -o $NAME -g $NAME -m 0700 $ETC/keys
+  # Files the package ships and the administrator may have edited (the rules, the logrotate file) are kept up to date
+  # on every install and upgrade WITHOUT losing local work. $MANIFEST remembers the checksum of what was installed:
+  #   absent                -> copied
+  #   same as the new one   -> nothing to do
+  #   unchanged since the package put it there (or no record: first upgrade from a version without manifest)
+  #                         -> replaced; without a record the old copy is saved first in $BACKUP
+  #   edited by the administrator -> kept; the new version is written beside it as <file>.dpkg-new (not loaded)
+  # Rules you added yourself (other file names) are never touched.
+  MANIFEST=$ETC/.shipped.sha256
+  BACKUP=$ETC/backup-$(date +%Y%m%d-%H%M%S)
+  KEPT=""
+  [ -e $MANIFEST ] || : > $MANIFEST
+  sha() { sha256sum "$1" | cut -d' ' -f1; }
+  record() { { grep -v " $2\$" $MANIFEST || true; echo "$1  $2"; } > $MANIFEST.new && mv $MANIFEST.new $MANIFEST; }
+  sync_shipped() {   # $1 = file in the package, $2 = installed copy
+    new=$(sha "$1"); key=$2
+    if [ ! -e "$2" ]; then cp "$1" "$2"; record "$new" "$key"; return; fi
+    cur=$(sha "$2")
+    if [ "$cur" = "$new" ]; then record "$new" "$key"; return; fi
+    old=$(grep " $key\$" $MANIFEST | tail -n 1 | cut -d' ' -f1)
+    if [ -z "$old" ] || [ "$cur" = "$old" ]; then
+      if [ -z "$old" ]; then mkdir -p $BACKUP; cp -p "$2" "$BACKUP/$(basename "$2")"; fi
+      cp "$1" "$2"; record "$new" "$key"
+    else
+      cp "$1" "$2.dpkg-new"; KEPT="$KEPT $2"
+    fi
+  }
+  mkdir -p $ETC/rules
+  for f in $SHARE/rules/*.yaml; do sync_shipped "$f" "$ETC/rules/$(basename "$f")"; done
+  chown -R root:root $ETC/rules
+  chmod -R u=rwX,go=rX $ETC/rules
+  chown root:root $MANIFEST; chmod 0644 $MANIFEST
+  FRESH=0
+  if [ ! -e $ETC/agent.yaml ]; then
+    install -o root -g $NAME -m 0640 $SHARE/agent.example.yaml $ETC/agent.yaml
+    FRESH=1
   fi
-  if [ ! -e /etc/dyna_cyber_agent/agent.yaml ]; then
-    install -o root -g dyna_cyber_agent -m 0640 /usr/share/dyna_cyber_agent/agent.example.yaml /etc/dyna_cyber_agent/agent.yaml
-    echo "dyna_cyber_agent: edit /etc/dyna_cyber_agent/agent.yaml, then: systemctl enable --now dyna_cyber_agent"
+  # empty list of trusted host keys: the onboarding script fills it, the agent only reads it
+  [ -e $ETC/keys/known_hosts ] || install -o $NAME -g $NAME -m 0600 /dev/null $ETC/keys/known_hosts
+  chmod 0640 $ETC/agent.yaml
+  chown root:$NAME $ETC/agent.yaml
+  if [ -d /etc/logrotate.d ]; then
+    sync_shipped $SHARE/deploy/$NAME.logrotate /etc/logrotate.d/$NAME
   fi
-  if [ -d /etc/logrotate.d ] && [ ! -e /etc/logrotate.d/dyna_cyber_agent ]; then
-    cp /usr/share/dyna_cyber_agent/deploy/dyna_cyber_agent.logrotate /etc/logrotate.d/dyna_cyber_agent
+  [ -d $BACKUP ] && echo "$NAME: copie dei file sostituiti (senza traccia precedente) in $BACKUP"
+  for k in $KEPT; do echo "$NAME: $k e' stato modificato da te: tenuto. La versione nuova e' in $k.dpkg-new (confrontala con diff e unisci a mano)"; done
+  chmod 0755 $SHARE/deploy/onboard-target.sh $SHARE/deploy/verifica-iniziale.sh 2>/dev/null || true
+
+  # --- init system -----------------------------------------------------------------------------------------------
+  if [ -d /run/systemd/system ]; then
+    INIT=systemd
+    systemctl daemon-reload >/dev/null 2>&1 || true     # the unit is shipped in /lib/systemd/system
+  else
+    INIT=sysv
+    # a SysV script is not a configuration file: it follows the package. Local changes go in /etc/default/$NAME
+    install -o root -g root -m 0755 $SHARE/deploy/$NAME.init /etc/init.d/$NAME
+    if command -v update-rc.d >/dev/null 2>&1; then
+      update-rc.d $NAME defaults >/dev/null 2>&1 || echo "$NAME: update-rc.d failed: run it by hand (update-rc.d $NAME defaults)"
+    else
+      echo "$NAME: update-rc.d not found: link /etc/init.d/$NAME in the runlevels with your init tool"
+    fi
   fi
-  chmod 0700 /etc/dyna_cyber_agent/keys
-  chown dyna_cyber_agent:dyna_cyber_agent /etc/dyna_cyber_agent/keys
+
+  # --- what is left to do ------------------------------------------------------------------------------------------
+  RUN="su -s /bin/sh $NAME -c"
+  RUNTTY="su --pty -s /bin/sh $NAME -c"      # the onboarding asks for passwords: it needs a terminal (plain "su -c" has none)
+  CFG="$ETC/agent.yaml"
+  if [ "$INIT" = systemd ]; then
+    START="systemctl enable --now $NAME"; RESTART="systemctl restart $NAME"; STATUS="systemctl status $NAME"
+  else
+    START="service $NAME start"; RESTART="service $NAME restart"; STATUS="service $NAME status"
+  fi
+  if [ "$FRESH" = 1 ]; then
+    cat <<MSG
+
+==============================================================================================================
+ dyna_cyber_agent installato (avvio: $INIT). Il servizio NON e' avviato: prima va completata la configurazione.
+
+ TUTTI i passi qui sotto vanno eseguiti COME ROOT (su -  oppure  sudo -i). Da un utente normale "su -s /bin/sh
+ $NAME -c" chiede la password di $NAME, che non esiste, e fallisce.
+==============================================================================================================
+
+ 1. CONFIGURAZIONE (come root: modifica $CFG):
+      llm.url, alerting.recipients, alerting.smtp, web (listen: 127.0.0.1), vuln.nvd_api_key_file se hai la chiave
+    e tieni solo bersagli che esistono (per ora puoi lasciare localhost).
+      $RUN '$NAME --config $CFG --check'
+
+ 2. SERVIZI ESTERNI E DATI (una volta, servono internet; --llm-ping e --send-test-mail solo la rete interna):
+      $RUN '$NAME --config $CFG --llm-ping'
+      $RUN '$NAME --config $CFG --send-test-mail'
+      $RUN '$NAME --config $CFG --geo-update'
+      $RUN '$NAME --config $CFG --intel-update'
+      $RUN '$NAME --config $CFG --vuln-sync'
+
+ 3. AVVIO:
+      $START
+      $STATUS
+      cat /var/lib/$NAME/web.token          (token dell'amministratore della console)
+
+ 4. AGGIUNGERE I BERSAGLI, uno alla volta.
+    PRIMA, sul BERSAGLIO, in /etc/ssh/sshd_config (poi: service ssh reload):
+      PermitRootLogin yes                   solo per l'installazione: root con password
+    Senza questa riga lo script fallisce con "Permission denied" anche se la password e' giusta (il default di
+    Debian, prohibit-password, rifiuta la password di root). Finita l'installazione, sempre sul bersaglio:
+      PermitRootLogin forced-commands-only  poi: service ssh reload (root entra solo con la chiave dell'agente,
+                                            che puo' avviare soltanto il gate)
+    Poi, sul centro stella (--pty e' OBBLIGATORIO: con "su -c" semplice ssh non ha un terminale e non puo'
+    chiedere la password). Prima il piano, che non tocca nulla:
+      $RUNTTY 'HOME=/var/lib/$NAME $SHARE/deploy/onboard-target.sh \\
+          --name web01 --host 192.168.1.10 --admin root --escalate none --access root --group web \\
+          --key-dir $ETC/keys --known-hosts $ETC/keys/known_hosts --dry-run'
+    Poi lo stesso comando senza --dry-run (aggiungi --fingerprint SHA256:... se la conosci; incollalo su UNA riga o
+    con le barre \\ come sopra). Lo script chiede la password di root del bersaglio una volta sola.
+    Senza accesso diretto di root: --admin UTENTE --escalate su (UTENTE entra in SSH con password e poi "su"),
+    oppure --escalate sudo. Dettagli e tutte le opzioni: $SHARE/USAGE.it.md, sezione 6.5.
+    Lo script stampa un blocco YAML: incollalo sotto "targets:" di $CFG, poi:
+      $RUN '$NAME --config $CFG --check'
+      $RUN '$NAME --config $CFG --ssh-test web01'
+      $RESTART
+    (i bersagli si leggono solo all'avvio: serve il riavvio dopo ogni aggiunta)
+
+ 5. QUESTA MACCHINA COME BERSAGLIO, tramite SSH verso 127.0.0.1:
+MSG
+    if [ "$INIT" = sysv ]; then
+      cat <<MSG
+    SENZA systemd consigliato: il servizio non ha i privilegi per leggere i processi degli altri utenti, quindi
+    "transport: local" vede poco. Con il gate via SSH la lettura e' completa. Togli "localhost" dai targets.
+MSG
+    else
+      cat <<MSG
+    Facoltativo con systemd (l'unita' ha gia' le capability per leggere quasi tutto); utile se vuoi la stessa
+    lettura "con gate" degli altri bersagli. Togli "localhost" dai targets.
+MSG
+    fi
+    cat <<MSG
+    Vale lo stesso avviso sshd di sopra, ma su QUESTA macchina: PermitRootLogin yes durante l'installazione,
+    poi forced-commands-only (e service ssh reload ogni volta).
+      $RUNTTY 'HOME=/var/lib/$NAME $SHARE/deploy/onboard-target.sh \\
+          --name hub --host 127.0.0.1 --admin root --escalate none --access root \\
+          --key-dir $ETC/keys --known-hosts $ETC/keys/known_hosts'
+
+ 6. CONSOLE WEB: ssh -L 8484:127.0.0.1:8484 utente@questa-macchina, poi http://127.0.0.1:8484/admin con il token.
+
+ Guida completa: $SHARE/USAGE.it.md (sezioni 6, 10, 15)    Backup: $ETC e /var/lib/$NAME
+==============================================================================================================
+
+MSG
+  else
+    echo "$NAME: aggiornato; $CFG non e' stato toccato (le opzioni nuove sono in $SHARE/agent.example.yaml: confrontalo con diff). Regole e logrotate aggiornati senza perdere le tue modifiche."
+    # The running process still has the old binary and old rules in memory: restart it if it was running.
+    if [ "$INIT" = systemd ]; then
+      if systemctl is-active --quiet $NAME 2>/dev/null; then systemctl restart $NAME && echo "$NAME: servizio riavviato con la nuova versione"; fi
+    elif [ -x /etc/init.d/$NAME ] && /etc/init.d/$NAME status >/dev/null 2>&1; then
+      /etc/init.d/$NAME restart && echo "$NAME: servizio riavviato con la nuova versione"
+    fi
+  fi
 fi
 exit 0

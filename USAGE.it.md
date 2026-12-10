@@ -113,6 +113,7 @@ targets:
 | `--analyze` | fa valutare all'LLM i finding aperti che non hanno ancora una valutazione |
 | `--llm-prompt` | **stampa** il prompt esatto che andrebbe all'LLM (nessuna rete) |
 | `--llm-ping` | controlla che llama-server sia pronto e confronta la dimensione del contesto |
+| `--llm-synth-test` | chiede al modello la sintesi AI delle mail (sul riepilogo dell'ultimo periodo) e la stampa, oppure stampa il motivo esatto del fallimento ("model reply truncated", timeout, LLM in pausa). La mail di prova (`--send-test-mail`) non la contiene mai |
 | `--report-preview alert\|digest\|test [--out dir]` | scrive i file `.html`/`.txt` della mail; **non invia nulla** |
 | `--send-test-mail` | invia una mail di prova ai destinatari configurati |
 | `--notifications` | elenca le mail inviate o fallite |
@@ -128,7 +129,8 @@ targets:
 | `--intel-status` | mostra le liste di minacce su disco (voci, data) |
 | `--geo-update` | scarica il database offline delle posizioni degli IP usato dalla mappa (§15.1) |
 | `--geo-import <file>` | costruisce quel database da un CSV / `.csv.gz` scaricato a mano |
-| `--geo-status` | mostra il database delle posizioni in uso |
+| `--geo-status` | mostra i database delle posizioni e dei proprietari di rete (ASN) in uso |
+| `--asn-import <file>` | costruisce il database dei proprietari di rete da un CSV "IP to ASN Lite" / `.csv.gz` scaricato a mano |
 | `--web` | serve solo la console web (senza raccolta): consulta i dati gia' raccolti (§15) |
 
 Codici di uscita: `0` ok, `1` errore (config, rete, collector fallito), `2` uso errato della riga di comando.
@@ -214,8 +216,8 @@ vale "non impostata".
 | `language` | `it` | `it` oppure `en`. **L'unica impostazione di lingua**: etichette delle mail (HTML e TXT), testo scritto dall'AI e console web. I titoli delle regole e i nomi MITRE/CWE sono sempre in inglese. Sostituisce i vecchi `alerting.language` e `llm.language`, che ora vengono rifiutati |
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`, `off` |
 | `log_file` | *(vuoto)* | se impostato, scrive anche su file (oltre a stderr) |
-| `state_dir` | `/var/lib/dyna_cyber_agent` | database SQLite (`agent.db`: snapshot, baseline, finding, analisi, mail, sorgenti degli attacchi; `vuln.db`; `geo.db`) e token della console web |
-| `retention_days` | `14` | gli snapshot piu' vecchi vengono cancellati (finding, baseline e storico delle sorgenti di attacco restano) |
+| `state_dir` | `/var/lib/dyna_cyber_agent` | database SQLite (`agent.db`: snapshot, baseline, finding, analisi, mail, sorgenti degli attacchi; `vuln.db`; `geo.db`), token della console web e `tmp/` (file temporanei di SQLite: l'unita' systemd rende `/tmp` in sola lettura, quindi devono stare qui) |
+| `retention_days` | `14` | i record dei giri piu vecchi e i giri falliti vengono cancellati (finding, baseline e storico delle sorgenti di attacco restano). Il database non cresce con il tempo: si conserva solo lo **stato piu recente di ogni raccoglitore** e un giro che ha visto la stessa cosa del precedente non scrive nulla; i giri riusciti oltre i 7 giorni vengono diradati. Al primo avvio dopo l'aggiornamento da una versione precedente l'agente copia cio che serve in un file nuovo (pochi secondi, qualunque fosse la dimensione) e tiene il vecchio come `agent.db.pre-compact`: quando la console mostra i tuoi finding, cancellalo con `rm` per riavere lo spazio |
 | `rules_dir` | `/etc/dyna_cyber_agent/rules` | cartella con i file `.yaml` delle regole (anche in sottocartelle). Deve essere una cartella, non un pattern |
 | `baseline.learning` | `7d` | durata dell'apprendimento (`30s`, `5m`, `2h`, `7d`) |
 
@@ -242,7 +244,9 @@ Chiavi specifiche dei log (collector `logs`):
 
 | Chiave | Default | Significato |
 |---|---|---|
-| `log_paths` | *(autorilevamento)* | elenco di file di log; prefisso `auth:`, `web:`, `kernel:` o `syslog:` per forzare il tipo; `*` e `?` ammessi solo nel nome del file, es. `web:/srv/logs/*.access.log` |
+| `log_paths` | *(autorilevamento)* | elenco di file di log; prefisso `auth:`, `web:`, `kernel:`, `syslog:`, `mail:`, `dns:`, `mysql:`, `postgres:`, `redis:` o `mongodb:` per forzare il tipo; `*` e `?` ammessi solo nel nome del file, es. `web:/srv/logs/*.access.log` |
+| `mail_dirs` | *(spento)* | cartelle Maildir `new` (jolly ammessi) di cui il collector `mailhdr` esamina gli header dei messaggi (§16.16); facoltativo, percorsi assoluti |
+| `mail_domains` | *(nessuno)* | i domini gestiti da questo server di posta, per i controlli di `mailhdr` su falsificazione e domini simili |
 | `log_backfill_kb` | `0` | alla prima lettura di un log legge anche gli ultimi N KB (0 = parte dalla fine, senza rileggere la storia) |
 
 Chiavi SSH (`transport: ssh`):
@@ -271,7 +275,10 @@ llm:
   url: http://127.0.0.1:8080
   timeout: 300              # secondi per richiesta (un modello Q8 grande puo' essere lento)
   temperature: 0.2
-  max_tokens: 4096
+  max_tokens: 6144          # lo schema della risposta e' limitato; i finding per chiamata sono scelti perche il caso peggiore ci stia
+  slow_tokens_per_second: 5 # velocita minima del server da aspettare: ogni richiesta attende almeno max_tokens / questo + 60 s (mai meno di timeout)
+  synthesis_max_tokens: 3000  # spazio per il resoconto AI di ogni mail (una risposta tagliata dal limite viene ritentata una volta con piu spazio)
+  synthesis_timeout: 300      # secondi per quel resoconto
   context_tokens: 32768     # non oltre il -c di llama-server (verificalo con --llm-ping)
   max_findings_per_call: 8
   batch_window: 30s         # raggruppa i finding vicini in una sola chiamata
@@ -329,7 +336,7 @@ il campo responsabile.
 | `processes` | 30 s | processi, eseguibili con hash SHA-256, genitore, memoria rwx, binari cancellati o in `/tmp` | root o `CAP_SYS_PTRACE` per vedere tutti i processi |
 | `network` | 15 s | socket TCP/UDP/raw/unix/packet e processo proprietario | come sopra per i proprietari |
 | `users` | 5 min | account, gruppi, stato password (mai l'hash), chiavi SSH, regole sudo | root per `shadow` e `sudoers` |
-| `logs` | 30 s | `auth.log`/`secure` (sshd, sudo, su, useradd...), access log nginx/apache, `kern.log`, journald | gruppo `adm` (o root) per leggere i log |
+| `logs` | 30 s | `auth.log`/`secure` (sshd, sudo, su, useradd...), access log nginx/apache (anche forza bruta sui login, XSS, SSRF), `kern.log`, journald; **e, se esistono, i log di posta (dovecot, postfix), database (MySQL/MariaDB, PostgreSQL, Redis, MongoDB) e server DNS** (§16.16) | gruppo `adm` (o root) per leggere i log |
 | `persistence` | 5 min | cron (sistema e utenti), unita' systemd, file di avvio shell (`.bashrc`, `profile.d`...), `rc.local`, `init.d`, `ld.so.preload` | root per i crontab altrui |
 | `system` | 10 min | moduli kernel e taint, sysctl di sicurezza, mount, DNS e `/etc/hosts`, `sshd_config`, interfacce promiscue, nodi in `/dev` | quasi tutto leggibile senza privilegi |
 | `files` | 30 min (SUID ogni 6 h) | file SUID/SGID, eseguibili/nascosti/setuid in `/tmp` `/var/tmp` `/dev/shm` (i file ordinari sono solo contati), file scrivibili da tutti nelle cartelle di sistema, eseguibili in `/usr/local` `/opt` `/srv` | la ricerca SUID percorre **tutto il disco** a priorita' minima (nice 19, ionice idle): su dischi grandi puo' durare 10+ minuti, per questo gira al massimo ogni 6 ore; il primo `--once` e' lento |
@@ -337,7 +344,12 @@ il campo responsabile.
 | `packages` | 6 h | distribuzione, kernel e **tutti i pacchetti installati** (con il pacchetto sorgente), da `/var/lib/dpkg/status` o `rpm -qa`; anche installazioni/aggiornamenti/rimozioni e i file di cui ogni pacchetto e' proprietario (§16.1) | leggero (3.600 pacchetti in ~30 ms; gli elenchi file si leggono 600 pacchetti per volta) |
 | `vulns` | 1 h | confronta l'inventario con il database CVE (vedi §13); **non legge nulla dal bersaglio**, lavora sulla macchina dell'agente | richiede `packages`; usa rete verso OSV se abilitato |
 | `peers` | 30 min | confronta il target con gli altri membri del suo `group:` (§16.4); **non legge nulla dal bersaglio** | richiede `group:` con 3+ membri e dati recenti degli altri |
+| `containers` | 5 min | container Docker, dai file di stato del motore (mai dal suo socket): privilegiati, namespace dell'host, socket o root dell'host montati, capability pericolose, porte su ogni interfaccia (CNT-001..008) | `/var/lib/docker/containers` e' leggibile solo da root: usa il gate installato con `sudo: true`; senza accesso non riporta nulla e lo dice nei warning |
+| `hardening` | 1 h | permessi e proprietario dei file la cui esposizione e' una vulnerabilita' (shadow, sudoers, passwd, chiavi host SSH, `/root`...) e scadenza dei certificati TLS (Let's Encrypt, cartelle `ssl` di nginx/apache) (HARD-001..012) | `stat` e' permesso a tutti; leggere i certificati richiede l'accesso a `/etc/letsencrypt` (root) |
+| `correlation` | 10 min | unisce l'ultimo risultato di `vulns` con gli attacchi web delle ultime 24 h (§12): **non legge nulla dal bersaglio** | niente |
 | `crossview` | 10 min | la stessa cosa attraverso due interfacce del kernel (processi, moduli, porte) e i programmi eBPF (§16.5) | tutto cio' che legge e' leggibile da tutti; `kallsyms` si legge una volta all'ora |
+| `dns` | 10 min | i resolver in `resolv.conf`, servizi noti fissati in `hosts` o riscritti in dnsmasq, ordine dei moduli in `nsswitch.conf` (DNS-010..013, §16.16); non invia nessuna query DNS | tutto e' leggibile da chiunque |
+| `mailhdr` | 5 min | header (mai oggetto o corpo) dei messaggi nuovi nelle cartelle Maildir indicate in `mail_dirs`: dominio proprio falsificato, domini simili, trucchi sul nome visualizzato, origine nascosta (MAILH-001..006, §16.16); **facoltativo** | accesso in lettura alle caselle; un `stat` per cartella e per ciclo |
 | `netflow` | 2 min | connessioni in uscita a ritmo costante e velocita' del traffico in uscita (§16.7); lavora su cio' che `network` ha registrato piu' `/proc/net/dev` | leggero |
 
 I log sono letti **in modo incrementale**: solo le righe nuove dall'ultima volta. Gli offset sono nel database,
@@ -473,12 +485,71 @@ stampa una nota). Per vederli servono privilegi: gate installato con `sudo` (sop
 | `unreachable ...; retrying later` | dopo un errore l'agente aspetta 15 s prima di riprovare; il target e' segnalato nel digest come "NON AGGIORNATO" |
 | `command not available over ssh` | quel comando non e' nella lista del gate (vedi `Gate::commands()` in `src/transport/gate.cpp`) |
 
+### 6.5 Aggiungere un bersaglio con `onboard-target.sh`
+
+I passi del §6.2 sono gli stessi per ogni macchina, quindi `deploy/onboard-target.sh` (installato in
+`/usr/share/dyna_cyber_agent/deploy/`) li fa al posto tuo. Lancialo **sulla macchina di monitoraggio**, con l'utente che
+esegue l'agente (oppure con `--key-dir` che punta a una cartella dove puoi scrivere):
+
+```bash
+deploy/onboard-target.sh --name web01 --host web01.example.com --admin alice --group web \
+    --key-dir /etc/dyna_cyber_agent/keys --known-hosts /etc/dyna_cyber_agent/known_hosts \
+    --config /etc/dyna_cyber_agent/agent.yaml
+```
+
+`--admin` e' un account del bersaglio che puo' entrare in SSH e usare `sudo`; serve solo per questa installazione e
+l'agente non lo vede mai. In ordine, lo script:
+
+1. crea la chiave ed25519 dell'agente per questo bersaglio (se esiste la riusa);
+2. legge la chiave host del bersaglio e **ti mostra l'impronta da confermare** con la console del bersaglio
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`); con `--fingerprint SHA256:...` la controlla da solo e si
+   ferma se e' diversa. Solo dopo la chiave entra in `known_hosts`. Niente viene mai accettato in automatico;
+3. copia il gate (`dyna_cyber_agent --print-gate`), una regola sudoers e la riga di `authorized_keys` in una cartella
+   privata del bersaglio e vi esegue uno script con **un solo `sudo`**, che: controlla gli strumenti che servono al gate
+   (GNU `base64`, `find`, `stat`, `sha256sum`, `head`, `grep`), crea l'utente di audit senza password, installa il gate come
+   `root:root 0755`, installa la regola sudoers solo dopo che `visudo -cf` l'ha accettata, installa la chiave con
+   `command="sudo -n <gate>",restrict` e segnala le impostazioni di sshd che rifiuterebbero l'accesso (`AllowUsers`,
+   `PubkeyAuthentication no`);
+4. stampa il blocco YAML per `agent.yaml` e, con `--config`, lancia `--ssh-test` (incolla prima il blocco, oppure
+   esegui il test dopo).
+
+| Opzione | Significato |
+|---|---|
+| `--name`, `--host`, `--admin` | obbligatorie: nome del bersaglio, indirizzo, account per l'installazione |
+| `--port N` | porta ssh del bersaglio (default 22) |
+| `--audit-user U` | l'account di sola lettura (default `audit-ro`; non usato con `--access root`) |
+| `--escalate M` | come l'installazione diventa root sul bersaglio: `sudo` (default), `su` (chiede la password di root), `none` (`--admin` e' gia' root) |
+| `--access M` | come l'agente raggiunge il gate: `sudo` (default: utente di audit + regola sudoers) oppure `root` (**senza sudo sul bersaglio**: la chiave di root e' vincolata al gate con `command=...,restrict`; sshd richiede `PermitRootLogin prohibit-password` o, meglio, `forced-commands-only`) |
+| `--key-dir`, `--known-hosts` | dove stanno le chiavi e gli host noti (default del pacchetto) |
+| `--gate-path P` | dove va il gate sul bersaglio (default `/usr/local/bin/dyna_cyber_agent-gate`) |
+| `--fingerprint FP` | impronta attesa della chiave host: non fa domande |
+| `--proxy-jump H` | bastione (`utente@host:porta`), usato per l'installazione e scritto nello YAML |
+| `--group G` | aggiunge `group: G` allo YAML (il confronto fra pari vuole 3 o piu' macchine) |
+| `--dry-run` | stampa cosa farebbe e non cambia nulla (non si collega nemmeno) |
+| `--uninstall` | toglie dal bersaglio regola, chiave e gate (l'account resta: ti dice come toglierlo) |
+| `--yes` | niente domande di conferma (la chiave host richiede comunque `--fingerprint`) |
+
+Da sapere:
+
+* Lo script chiede le password sul terminale (una volta sola: i tre passi usano la stessa connessione). Lanciato con un
+  semplice `su -s /bin/sh dyna_cyber_agent -c '...'` **non ha un terminale** (`su -c` apre una nuova sessione) e ssh
+  fallisce con `ssh_askpass: ... No such file` e `Permission denied`: usa `su --pty -s /bin/sh dyna_cyber_agent -c '...'`
+  (oppure `--session-command`). Lo script avvisa quando si accorge che il terminale manca.
+* Si puo' rilanciare senza paura: utente, file e regola vengono sostituiti con lo stesso contenuto; la chiave si riusa.
+* I valori che passi sono controllati (solo lettere, cifre e pochi simboli) perche' finiscono in comandi di shell, in
+  sudoers e in `authorized_keys`.
+* La chiave host viene letta **direttamente** dalla macchina di monitoraggio: con un bersaglio raggiungibile solo da un
+  bastione aggiungi la chiave a `known_hosts` a mano e usa `--fingerprint`.
+* Sul bersaglio servono `sudo`, `visudo`, `useradd` (o `adduser`) e strumenti GNU; BusyBox/Alpine non e' supportato.
+* Dopo: incolla il blocco YAML, rendi la chiave leggibile dall'utente dell'agente (`chown dyna_cyber_agent: <chiave>*`),
+  lancia `--ssh-test <nome>` e **riavvia l'agente** (i bersagli si leggono solo all'avvio).
+
 ---
 
 ## 7. Regole
 
-Le regole sono file YAML in `rules_dir` (un esempio per ogni tipo in `rules/default/`: **151 regole** in `processes`, `network`, `users`, `logs`,
-`persistence`, `system`, `files`, `vulns`, `peers`, `crossview` e `intel`, tutte con tag MITRE ATT&CK, descrizione e rimedio). Una regola sbagliata (operatore, regex, tipo o faccetta inesistente) **blocca l'avvio** con
+Le regole sono file YAML in `rules_dir` (un esempio per ogni tipo in `rules/default/`: **214 regole** in `processes`, `network`, `users`, `logs`,
+`persistence`, `system`, `files`, `vulns`, `peers`, `crossview`, `intel`, `correlation`, `containers`, `hardening` e `services` (posta, database, DNS, login web), tutte con tag MITRE ATT&CK, descrizione e rimedio). Una regola sbagliata (operatore, regex, tipo o faccetta inesistente) **blocca l'avvio** con
 file e nome della regola: non puo' non scattare in silenzio per un refuso.
 
 ```yaml
@@ -719,8 +790,48 @@ e scrive solo in `/var/lib/dyna_cyber_agent` e `/var/log/dyna_cyber_agent`. Tre 
   l'apprendimento.
 * **Aggiornare l'agente con gate installato**: il gate ha un numero di protocollo; se cambia, `--ssh-test` lo
   segnala e basta rieseguire `--print-gate` sul bersaglio.
-* **Log**: con `log_file` la rotazione e' in `/etc/logrotate.d/dyna_cyber_agent` (`copytruncate`, senza riavvio); senza
+* **Log**: ogni riga da `info` in su viene scritta subito su `log_file` (niente righe spezzate con `tail`), il resto entro un secondo. Con `log_file` la rotazione e' in `/etc/logrotate.d/dyna_cyber_agent` (giornaliera, 14 copie, anche oltre 200 MB, `copytruncate`, senza riavvio; il pacchetto la installa solo se il file non esiste, quindi su una installazione vecchia copia `/usr/share/dyna_cyber_agent/deploy/dyna_cyber_agent.logrotate` sopra); senza
   `log_file` i log vanno a journald.
+
+### 10.4 Senza systemd (SysV init, cron)
+
+Il `.deb` non richiede systemd. Lo script di post-installazione cerca `/run/systemd/system`: con systemd si limita a
+ricaricare le unita' (l'unita' sta in `/lib/systemd/system`); senza, installa lo script SysV come
+`/etc/init.d/dyna_cyber_agent` (`root:root 0755`) e lo registra con `update-rc.d ... defaults`. In entrambi i casi crea
+utente, cartelle e permessi (`/etc/dyna_cyber_agent` `root:dyna_cyber_agent 0750`, `keys` `0700` dell'agente, `agent.yaml`
+`0640`, un `keys/known_hosts` vuoto), **non avvia mai il servizio** e, alla prima installazione, **stampa i passi che
+restano** (configurazione, `--geo-update` / `--intel-update` / `--vuln-sync`, avvio, aggiunta dei bersagli con
+`onboard-target.sh`, questa macchina come bersaglio su `127.0.0.1`). In un **aggiornamento** non tocca mai `agent.yaml` (le opzioni nuove sono in `/usr/share/dyna_cyber_agent/agent.example.yaml`: confrontalo con `diff`), ma porta al passo le regole fornite (`/etc/dyna_cyber_agent/rules/*.yaml`) e il file logrotate: un file mai modificato viene sostituito; uno modificato da te viene tenuto e la versione nuova e' scritta accanto come `<file>.dpkg-new` (non caricata) perche tu la unisca; un file senza traccia (primo aggiornamento da una versione senza questa logica) viene sostituito dopo aver salvato la copia vecchia in `/etc/dyna_cyber_agent/backup-<data>/`. Le regole con nomi di file tuoi non vengono mai toccate. I checksum sono in `/etc/dyna_cyber_agent/.shipped.sha256`. Se il servizio era in esecuzione viene riavviato, cosi binario e regole coincidono. Lo script SysV
+segue il pacchetto (le modifiche locali vanno in `/etc/default/dyna_cyber_agent`). Rimuovere il pacchetto ferma il servizio e
+toglie lo script SysV; configurazione, chiavi e stato restano. Su un sistema SysV:
+
+```bash
+sudo apt install ./dyna-cyber-agent_<versione>_amd64.deb      # registra da solo lo script init
+# modifica /etc/dyna_cyber_agent/agent.yaml (imposta log_file: /var/log/dyna_cyber_agent/agent.log), poi:
+sudo service dyna_cyber_agent start          # anche: stop | restart | reload (solo regole) | status
+```
+
+Lo script avvia l'agente come `dyna_cyber_agent` con `start-stop-daemon`, controlla la configurazione con `--check`
+prima di partire (un file sbagliato viene segnalato subito), tiene un pid file in `/var/run` e manda cio' che l'agente
+stampa fuori dal suo log in `/var/log/dyna_cyber_agent/console.log`. `DAEMON`, `CONFIG` e `RUNUSER` si possono cambiare in
+`/etc/default/dyna_cyber_agent`. Il file logrotate installato dal pacchetto ruota gia' `/var/log/dyna_cyber_agent/*.log`.
+Se preferisci cron, `@reboot` piu' un job periodico che rilancia l'agente e' sicuro: il lock in `state_dir` rifiuta una
+seconda istanza.
+
+**Visibilita' della macchina locale.** L'unita' da' all'agente due capability; senza systemd non le da' nessuno e un
+account normale non legge `exe`, `fd` e `maps` dei processi di altri utenti, `shadow`, `sudoers` ne' le loro crontab.
+Scegli una strada:
+
+* **Target locale tramite il gate (consigliata)**: dichiara la macchina come target SSH verso `127.0.0.1` con
+  utente `audit-ro`, gate e sudo del §6.2. L'agente resta senza privilegi. Non serve altro.
+* **Capability sul file del binario**: `sudo chgrp dyna_cyber_agent /usr/bin/dyna_cyber_agent && sudo chmod 750 /usr/bin/dyna_cyber_agent && sudo setcap cap_sys_ptrace,cap_dac_read_search+ep /usr/bin/dyna_cyber_agent`.
+  Il `chmod 750` **non e' facoltativo**: con le capability impostate, chiunque possa eseguire il binario potrebbe fargli
+  leggere file protetti. Ripeti il `setcap` dopo ogni aggiornamento del pacchetto (il file viene sostituito). Non funziona
+  su un filesystem montato `nosuid`.
+
+Aggiungi l'account ai gruppi proprietari dei log se li leggi con il suo utente: `sudo usermod -aG adm,systemd-journal dyna_cyber_agent`
+(poi riavvia il servizio). Verifica con `sudo -u dyna_cyber_agent dyna_cyber_agent --config /etc/dyna_cyber_agent/agent.yaml --once`
+e cerca avvisi di lettura negata.
 
 ---
 
@@ -763,8 +874,9 @@ dyna_cyber_agent --config agent.yaml --report-preview alert --out /tmp/prev && x
 
 ## 12. Cosa l'agente (ancora) non fa
 
-* Non legge i log applicativi diversi da auth, web (nginx/apache) e kernel: database, mail server, ecc. non sono
-  analizzati (si possono aggiungere con `log_paths`, ma verrebbero trattati come syslog generico).
+* Legge i log di auth, web (nginx/apache), kernel, posta (dovecot, postfix), database (MySQL/MariaDB, PostgreSQL, Redis, MongoDB) e
+  server DNS (§16.16); le altre applicazioni non sono analizzate (si possono aggiungere con `log_paths`, ma sono trattate come syslog generico).
+  Non cattura il traffico di rete, quindi avvelenamento o iniezione sul filo si vedono solo attraverso cio' che il server DNS registra.
 * L'analisi dei log web e' per firme (SQLi, traversal, RCE, Log4Shell, webshell, scanner): non e' un WAF e non
   vede attacchi cifrati o nel corpo delle richieste POST.
 * `sshd_config`: legge le opzioni globali (prima di `Match`); non calcola la configurazione effettiva con tutte le
@@ -839,11 +951,69 @@ Le regole (`rules/default/vulns.yaml`) fanno scattare **una sola regola per matc
 | VULN-006 | recente ma senza punteggio (non ancora analizzato dall'NVD) | bassa |
 | VULN-010 | KEV ma fiducia bassa (solo versione upstream): *"possibilmente colpito, verifica"* | media |
 | VULN-011 | fiducia bassa, CVSS ≥ 7 | bassa |
+| VULN-012 | voce KEV per un prodotto che corrisponde a un pacchetto installato, **versione non confermata** (nessun avviso, nessun intervallo NVD): *"controllalo"* | media |
+| VULN-020 | **punto cieco**: un feed (KEV, NVD, EPSS) non e' aggiornato o il primo download non e' mai finito | media |
+| VULN-021 | **punto cieco**: l'interrogazione di OSV e' fallita all'ultimo giro | bassa |
+| VULN-022 | **punto cieco**: il sistema operativo non e' coperto da OSV (si ricade sulle versioni upstream dell'NVD) | bassa |
+| VULN-023 | **punto cieco**: nessun confronto eseguito (OS non coperto e `cpe_match: never`) | media |
+
+**KEV per prodotto (`VULN-012`).** Il catalogo CISA nomina un *prodotto* ("PHP", "Roundcube Webmail"), mai le versioni.
+Quando un CVE e' entrato nel catalogo negli ultimi `kev_product_days` e ne' la distribuzione (OSV) ne' i dati NVD ne
+hanno parlato, l'agente confronta il nome del prodotto con i pacchetti sorgente installati (`php8.5` → `php`; rigido:
+nome, oppure fornitore+prodotto; niente kernel, niente nomi sotto le 3 lettere) e lo segnala come *"possibile, controlla"*.
+Se l'NVD ha gia gli intervalli di versione di quel CVE decidono loro: fuori intervallo = nessun finding, dentro =
+finding con `version_check` che lo dice. Quando OSV funziona per la macchina contano solo gli ultimi **14 giorni**,
+perche dopo una distribuzione che ancora non elenca nulla di solito significa "non colpito" (per questo un Ubuntu gia
+aggiornato non resta segnalato per settimane). I nomi dei prodotti del catalogo vengono salvati in `vuln.db` alla prima
+sincronizzazione KEV dopo l'aggiornamento (pochi minuti dopo l'avvio).
+
+Le regole `CORR-001`...`CORR-003` (collector `correlation`, ogni 10 min, legge solo cio' che l'agente ha gia' salvato)
+uniscono due fatti che da soli sono finding separati: un **componente web raggiungibile dalla rete** (web server, PHP,
+application server, una web application nota) con una vulnerabilita' **sfruttata attivamente (KEV) o molto probabile
+(EPSS)**, e **tentativi di sfruttare il web server nelle ultime 24 ore** (injection, traversal, esecuzione di codice,
+web shell, Log4Shell, Shellshock; i semplici user agent da scanner e le ricerche di file non contano; i finding che hai
+accettato non contano). Insieme: `CORR-001` alta; se almeno una di quelle richieste ha ricevuto risposta 2xx/3xx,
+`CORR-002` critica (uno stato di successo non prova che l'attacco sia riuscito, ma su un componente sfruttato va trattato
+come possibile compromissione); solo EPSS: `CORR-003` media. L'evidenza elenca pacchetto, CVE, porte, classi di attacco
+e sorgenti. Servono i collector `vulns` e `logs` sulla stessa macchina; senza, resta in silenzio. Come ogni collector di
+stato, il finding si chiude da solo quando la situazione finisce.
+
+Le regole `CNT-001`...`CNT-008` (collector `containers`, ogni 5 min) guardano Docker senza mai toccarne il socket (il
+socket e' un canale di controllo a livello root; l'agente legge invece `/var/lib/docker/containers/<id>/config.v2.json`
+e `hostconfig.json`). `CNT-001` critica: `docker.sock` accessibile a tutti. Finche' un container e' in esecuzione:
+`CNT-002` il socket del motore e' montato al suo interno, `CNT-003` e' `--privileged` (entrambe alte), `CNT-005` `/` o
+una cartella sensibile dell'host (`/etc`, `/root`, `/proc`, `/sys`, `/boot`, `/dev`, `/home`) montata in scrittura
+(alta), `CNT-004` namespace di rete/PID/IPC/utenti dell'host e `CNT-006` capability pericolose (`SYS_ADMIN`,
+`SYS_PTRACE`, `SYS_MODULE`, `SYS_RAWIO`, `DAC_READ_SEARCH`, `NET_ADMIN`, `BPF`...) (medie; non ripetute per un container
+privilegiato), `CNT-008` porte pubblicate su `0.0.0.0` (bassa: Docker aggira ufw). `CNT-007` (media) e' un container,
+per nome e immagine, che non c'era quando e' stata appresa la baseline. Gli agenti di monitoraggio che richiedono il PID
+o il socket dell'host sono legittimi: accetta quei finding indicando il motivo. Podman e containerd non vengono letti.
+
+Le regole `HARD-001`...`HARD-012` (collector `hardening`, ogni ora) segnalano configurazioni deboli, solo quando sono
+sbagliate: un file sensibile (`/etc/shadow`, `gshadow`, `sudoers`, `passwd`, `group`, `sshd_config`, `/etc/crontab`,
+`/root`, `/root/.ssh`, `authorized_keys` e ogni chiave privata host SSH) con permessi che consentono a utenti comuni di
+leggerlo o modificarlo (`HARD-001` alta) o non di proprieta' di root (`HARD-002` alta); un certificato TLS (Let's
+Encrypt `live/*/cert.pem`, `/etc/nginx/ssl`, `/etc/apache2/ssl`) scaduto (`HARD-010` alta), in scadenza entro 14 giorni
+(`HARD-011` media) o entro 30 giorni (`HARD-012` bassa). La scadenza si legge dal file del certificato (nessuna
+connessione di rete). I servizi con certificati in altre cartelle non sono coperti. I finding si chiudono da soli una
+volta corretti.
+
+Le regole `VULN-020`...`VULN-023` non descrivono una vulnerabilita': dicono quando *"nessuna vulnerabilita'"* non e'
+affidabile. Sono finding normali (aperti, in mail, nella console) e si chiudono da soli quando la causa sparisce. Un feed
+e' "non aggiornato" quando l'ultima sincronizzazione riuscita e' piu vecchia di `max(3 × refresh_every, 24 h)`; un feed
+che non ha mai finito conta solo dopo 6 ore (il primo caricamento NVD richiede piu giri). `--vuln-status` stampa lo
+stesso avviso e `--vuln-check` elenca le righe `BLIND SPOT` di ogni macchina.
 
 I match con punteggio sotto `min_cvss` (default 7) sono **contati ma non elencati** (per non produrre migliaia di
 finding): li vedi nei totali di `--vuln-check` e `--vuln-status`. I CVE KEV sono sempre elencati.
 Il punteggio viene dall'NVD; se manca, dal vettore CVSS dell'avviso OSV (calcolato dall'agente), e solo come ultima
 risorsa dalla priorita' della distribuzione (stimata: l'evidenza riporta `score_source`).
+
+Cio' che viene elencato e' limitato anche da `max_listed` (default 1000 per macchina e giro; prima i CVE sfruttati, poi i
+punteggi piu alti). Niente viene nascosto in silenzio: il tab *Vulnerabilita'* scrive, per ogni macchina, *"N elencate su
+M trovate - X sotto la soglia di punteggio, Y oltre il limite max_listed"* e `--vuln-check` stampa gli stessi totali. Su una
+macchina con molti kernel e librerie non aggiornati i CVE con punteggio ≥ 7 possono essere migliaia: alza `max_listed`
+solo se vuoi davvero consultarli (ognuno e' un finding nel database).
 
 La gravita' di una vulnerabilita' e' **sempre quella della regola**: l'AI non valuta i CVE uno per uno e non puo' promuovere
 un CVE vecchio a un avviso.
@@ -877,7 +1047,9 @@ vuln:
   nvd_initial_days: 120      # primo caricamento: CVE modificati negli ultimi N giorni
   nvd_api_key_file: ""       # opzionale: chiave API NVD (10 volte piu' richieste al secondo), file chmod 600
   min_cvss: 7.0              # sotto questo punteggio i match sono solo contati (una CVE con EPSS >= 10% e' elencata comunque)
+  max_listed: 1000           # al massimo tanti elencati per macchina e giro (un finding ciascuno); prima gli sfruttati, poi per punteggio. 50-5000
   new_within_days: 14        # "recente" = pubblicato (o entrato nel KEV) negli ultimi N giorni
+  kev_product_days: 45       # i CVE sfruttati entrati nel KEV da cosi poco vengono abbinati al software installato per nome del prodotto (0 = spento)
   epss: true                 # EPSS, probabilita' di sfruttamento (file giornaliero, ~3 MB; §16.3)
   exposure: true             # ordina per raggiungibilita': il pacchetto vulnerabile ascolta sulla rete / e' in esecuzione? (§16.3)
   # db_path: /var/lib/dyna_cyber_agent/vuln.db
@@ -893,6 +1065,9 @@ leggibile solo da te (`chmod 600`) e indicalo in `nvd_api_key_file`. Puoi lancia
 `dyna_cyber_agent --config ... --vuln-sync nvd` (Ctrl+C e' sicuro) prima di avviare il servizio; un timeout come
 "Timeout was reached after 1000 CVEs; will resume" non perde nulla: quanto scaricato e' salvato e la volta dopo si
 riparte da li'.
+Se invece il caricamento si ferma sempre allo stesso punto con "Failed writing received data to disk/application after
+8000 CVEs", la risposta superava il limite interno di 8 MB (una pagina NVD da 1000 record puo' pesarne 8-15): corretto
+nelle versioni recenti (limite 64 MB, risposte compresse); aggiorna il pacchetto e riavvia, riprende da dove era.
 Lo spazio su disco di `vuln.db` dipende da `nvd_initial_days`: controllalo nel collaudo (§14).
 
 Senza il caricamento NVD il matching via OSV funziona comunque (OSV porta il proprio punteggio); l'NVD aggiunge
@@ -998,7 +1173,7 @@ sono nomi di host, righe di comando dei processi e indirizzi (`--redact` non bas
 | C | SSH | 1 bersaglio | §6: prima `stream`, poi `installed` + `sudo`; `--ssh-test <target>` | connessione, strumenti `ok`, `uid=0` con sudo; scansione `/proc` < 1 s su LAN |
 | D | Log | macchina di prova | simulazioni log (§14.4) | finding LOG-* entro ~30 s dall'evento |
 | E | Persistenza/sistema/file | macchina di prova | simulazioni §14.4 dopo il `--baseline-lock` | un finding per ogni simulazione; `resolved` dopo la pulizia |
-| F | LLM | server llama | `--llm-ping`, `--llm-prompt`, `--analyze` | valutazioni in italiano, JSON valido, nessun id inventato |
+| F | LLM | server llama | `--llm-ping`, `--llm-prompt`, `--analyze`, `--llm-synth-test` | valutazioni in italiano, JSON valido, nessun id inventato |
 | G | Mail | SMTP vero | `--report-preview`, `--send-test-mail` | mail leggibile in HTML e testo |
 | H | Vulnerabilita' | macchina Ubuntu/Debian | §14.5 | feed scaricati, match plausibili |
 | I | Servizio | VM | installa il `.deb`, avvia con systemd (§10), `systemd-analyze security dyna_cyber_agent` | nessun "Permission denied" nel journal; collector regolari |
@@ -1006,6 +1181,7 @@ sono nomi di host, righe di comando dei processi e indirizzi (`--redact` non bas
 | K | Console e mappa | qualsiasi | §15: apri la console web; `--geo-update`; fai qualche login simulato | tutte le schede si caricano; la mappa posiziona gli indirizzi pubblici |
 | L | Analisi avanzate | macchina/e di prova | §16.11: una simulazione per analisi, dopo `--baseline-lock`; `--incidents`, `--intel-update` | ogni finding compare come descritto; `crossview` tace su una macchina pulita |
 | M | Decisioni e domande | macchina di prova + llama-server | §16.12 (attacco simulato), §16.13 (accetta / riapri), §16.14 (chiedi all'agente), §16.15 (filtri, pause, reset) | compaiono la mappa e l'incidente; un finding accettato resta zitto e una scadenza lo riapre; la risposta cita finding veri e mostra il suo periodo |
+| N | Utenti e ambito | console + 2 utenti di prova | §15.2; `onboard-target.sh --dry-run` (§6.5) | un utente limitato vede solo le sue macchine (nessun altro finding, nessun incidente fra piu' macchine, niente Impostazioni/Mail/Report); una nuova password o un account disattivato chiudono le sessioni aperte; lo script stampa un piano e non cambia nulla |
 
 **B - cosa guardare.** Con `collectors: [processes, network, users, logs, persistence, system, packages]` (senza `files`
 e `integrity`, lenti, al primo giro). Il primo `--once` e' in *apprendimento*: scattano solo regole assolute (es.
@@ -1135,6 +1311,7 @@ web:
   listen: 127.0.0.1     # solo locale (consigliato)
   port: 8484
   # token_file: /etc/dyna_cyber_agent/web.token   # default: <state_dir>/web.token
+  # session_hours: 12                              # quanto dura un accesso con utente e password (§15.2)
 ```
 
 Riavvia l'agente: il log indica l'indirizzo e il file del token (creato la prima volta, modo 0600, leggilo con `cat`).
@@ -1153,18 +1330,26 @@ Cosa trovi:
 * **Finding** — filtri (testo, gravita', stato, target, collector), scheda completa con evidenze, MITRE con i nomi,
   valutazione AI, come rimediare. Da qui lanci l'**analisi mirata con l'AI** su un finding o su quelli selezionati, con una
   domanda tua ("e' compatibile con un backup?").
-* **Vulnerabilita'** — CVE raggruppate per macchina e pacchetto, ordinate per **priorita'**, con CVSS, EPSS,
-  raggiungibilita' (in ascolto / locale / in esecuzione), sfruttata/nuova, CWE e versione corretta; filtro "solo in ascolto
-  in rete" (§16.3).
+* **Vulnerabilita'** — **una riga per pacchetto** (e macchina) con il riepilogo: numero di CVE, una barra per fascia CVSS,
+  quante sono sfruttate / nuove / da verificare, se il pacchetto e' in ascolto in rete (e su quali porte), il CVSS piu alto e
+  la versione corretta; con un click sulla riga si espande l'elenco delle sue CVE (priorita', CVSS, EPSS, raggiungibilita',
+  stato, CWE, correzione; click su una CVE per il dettaglio), "Espandi tutti" / "Comprimi tutti" per l'insieme. I pacchetti
+  sono ordinati con prima gli sfruttati, poi quelli in ascolto in rete, poi per priorita'. Due grafici sopra l'elenco mostrano
+  la distribuzione per CVSS dei risultati e i pacchetti con piu CVE (click su uno per aprirlo). Filtri per testo, stato
+  ("sfruttate", "nuove", "con correzione", "solo in ascolto in rete", §16.3), fascia di gravita' (per CVSS), pacchetto e
+  macchina; "Mostra altri" allunga l'elenco.
+* **Servizi** — posta, database, DNS e login web in una pagina: una scheda per servizio, l'attivita' per giorno, i finding aperti di ciascuno e gli indirizzi piu' attivi (paese, proprietario della rete, nomi provati): §16.16.
 * **Mappa** — mappa scura (offline) di tutti gli indirizzi che hanno tentato un accesso alle macchine controllate:
   vedi §15.1.
-* **Chiedi all'agente** — una domanda libera in italiano o in inglese ("cosa e' cambiato su web01 da martedi?"): §16.14.
+* **Relazioni** — chi attacca cosa: a sinistra gli indirizzi (prima chi e' entrato o e' in una lista pubblica di minacce), al centro i servizi toccati, a destra le macchine; passa sopra un indirizzo per isolare il suo percorso, clicca per la sua scheda. Una linea rossa e' un accesso riuscito dopo fallimenti.
+* **Assistente AI** — una pagina con due modi: *Fai una domanda* (una domanda libera in italiano o in inglese, "cosa e' cambiato su web01 da martedi?": §16.14) e *Analizza i finding* (scegli target, collector e gravita' minima, aggiungi una domanda; le valutazioni vengono salvate). Solo operatori e amministratore.
+* **Utenti** (solo amministratore, su `/admin`) — accessi con nome e password, in sola lettura o operatori, limitati ad alcune macchine: §15.2.
 * **Impostazioni** — filtri di esclusione (pacchetti, porte, utenti, indirizzi, percorsi, regole, CVE), pause di mail e AI, preferenze della console e **reset totale** con doppia conferma: §16.15.
-* **Analisi AI** — scegli target, collector e gravita' minima, fai una domanda libera; le valutazioni vengono salvate.
-* **Report** — anteprima (HTML + TXT, scaricabili) di digest o avviso, con o senza la sintesi AI. **Non invia nulla.**
+* **Report** — anteprima (HTML + TXT, scaricabili) di digest o avviso, con o senza la sintesi AI. **Non invia nulla.** Anche gli operatori possono generarla: contiene solo le loro macchine (nessun'altra macchina, nessuna mail passata, nessuna riga dei feed globali).
+* **Scheda indirizzo** — clicca un indirizzo qualsiasi (mappa, servizi, relazioni, incidenti, pannello di un finding): chi e' (paese, proprietario della rete, hosting), se una lista pubblica di minacce lo nomina, cosa ha fatto su ogni macchina e servizio, l'attivita' per giorno, gli account e le richieste web provate, una **linea del tempo** con primo contatto, finding e incidenti, e un pulsante che copia un comando `nft` di blocco (l'agente non blocca nulla). La stessa **linea del tempo** (una corsia per macchina) e' in ogni incidente.
 * **Mail** e **Stato** — storico degli invii e salute dei collector.
 
-Sicurezza: ogni richiesta alle API richiede il token (`Authorization: Bearer`); la pagina e' servita con CSP rigida e i
+Sicurezza: ogni richiesta alle API richiede il token dell'amministratore o il token di sessione di un utente della console (`Authorization: Bearer`, §15.2); la pagina e' servita con CSP rigida e i
 dati provenienti dalle macchine analizzate sono sempre inseriti come testo, mai come HTML. La console e' in sola lettura
 sulle macchine analizzate; le uniche scritture sono nel database dell'agente (le valutazioni AI richieste da te e le tue
 decisioni di accettare un finding come normale o di riaprirlo: §16.13). Le analisi e le domande usano llama-server come il
@@ -1192,6 +1377,14 @@ dyna_cyber_agent --config agent.yaml --geo-import file.csv.gz   # oppure importa
 dyna_cyber_agent --config agent.yaml --geo-status          # mostra database in uso e data
 ```
 
+`--geo-update` scarica anche (se riesce, circa 30 MB) il **database dei proprietari di rete** (DB-IP "IP to ASN Lite",
+stessa licenza) in `<state_dir>/asn.db` (`geo.asn_db_path`); a mano: `--asn-import file.csv.gz`. Con quello il dettaglio
+dell'indirizzo dice *a chi appartiene la rete* (`AS24940 Hetzner Online GmbH`) e aggiunge **"probabile hosting / cloud"**
+quando l'organizzazione sembra un data center, un VPS o un provider cloud (euristica sul nome, non un fatto: e' un
+indizio, perche chi scansiona arriva molto piu spesso da queste reti che un normale visitatore). Gli stessi due dati vanno
+all'AI quando le chiedi di un indirizzo, marcati come indizio. Senza il file non cambia nulla. Non coperti: le liste di
+uscite Tor e VPN (non sono in questo database).
+
 Aggiornalo una volta al mese (e' l'unico download; il demone in esecuzione usa il nuovo file entro un minuto).
 Senza database la mappa elenca comunque gli indirizzi, ma non li posiziona. Se il download automatico fallisce, scarica
 il CSV "IP to City Lite" da https://db-ip.com/db/download/ip-to-city-lite e usa `--geo-import`.
@@ -1203,11 +1396,75 @@ qualche fallimento, scansione o richiesta d'attacco, **basso** = solo accessi ri
 (192.168.x, 10.x, ...) non hanno una posizione: stanno nell'elenco "Senza posizione". Filtri per periodo, target e rischio.
 Zoom con la rotella o i pulsanti, trascina per spostarti, clic su una bolla per vederne gli indirizzi.
 
+**Cosa ha chiesto ogni indirizzo.** Per il traffico web i soli contatori ("1 errore 4xx") non dicono *cosa* e' successo,
+quindi l'agente conserva anche, per indirizzo, le poche **richieste distinte** piu frequenti che sono fallite (4xx) oppure
+sembrano un attacco (una normale 200 non viene mai salvata): esito, metodo, **percorso senza la query** (sostituita da
+`?...`, perche puo contenere token o password), l'eventuale categoria d'attacco, quante volte e lo User-Agent (accorciato,
+senza caratteri di controllo). Al massimo 6 per indirizzo e giro, 8 mostrate. Compaiono nel dettaglio dell'indirizzo sulla
+mappa ("Richieste web registrate") e nel contesto dato all'AI quando le chiedi di un indirizzo, cosi *"perche questo
+indirizzo e' sulla mappa e su quale servizio?"* ha una risposta concreta (es. `404 GET /wp-login.php`) invece di "un
+errore 4xx". Restano insieme ai contatori giornalieri (400 giorni). L'elenco degli indirizzi mostra anche gli errori 4xx
+accanto alle richieste d'attacco; una riga *"0 web"* con *"3 4xx"* indica richieste fallite che non sembravano un attacco.
+
 **Limiti onesti.** La posizione e' approssimata (di solito la citta' del provider, a volte solo il paese: chi attacca
 usa spesso VPN, server affittati o macchine compromesse). Si vede solo cio' che finisce nei log letti: servono i
 collector `logs` attivi sul target e `sshd`/web che scrivano log; i tentativi avvenuti mentre l'agente era spento non
 si recuperano; un firewall che scarta i pacchetti prima del servizio non lascia traccia nei log SSH.
 Attribuzione richiesta dalla licenza: *IP geolocation by DB-IP (https://db-ip.com)*; mappa: Natural Earth (pubblico dominio).
+
+### 15.2 Utenti della console: accessi, ruoli e ambito per macchina
+
+Oltre al `web.token` dell'amministratore, la console puo' avere **utenti con nome e password**, ognuno limitato ad
+alcune macchine. Stanno nel database dell'agente (tabella `web_users`); nel file YAML non c'e' nulla da configurare tranne
+l'opzionale `web.session_hours` (quanto dura un accesso, default 12).
+
+**Chi puo' fare cosa**
+
+| | Amministratore (`web.token`) | Operatore | Sola lettura |
+|---|---|---|---|
+| Vede finding, vulnerabilita', incidenti, mappa, panoramica | tutto | le sue macchine | le sue macchine |
+| Accetta finding come normali, li riapre | si' | si' (sue macchine) | no |
+| Assistente AI (analisi e domande) | si' | si' (sue macchine) | no |
+| Anteprime dei report | si' | si' (solo sue macchine) | no |
+| Scheda indirizzo, relazioni | tutto | le sue macchine | le sue macchine |
+| Impostazioni (filtri, pause, reset), storico mail | si' | no | no |
+| Gestisce gli utenti | si' | no | no |
+
+Dalla console non si puo' creare un secondo amministratore: chi ha il token e' l'amministratore.
+
+**Creare gli utenti.** Apri `http://127.0.0.1:8484/admin` (oppure *Impostazioni → Gestisci gli utenti*), inserisci il
+`web.token`, compila nome, password, ruolo e macchine (*Tutte le macchine* o *Solo queste*) e premi *Crea utente*. La password
+deve avere almeno 10 caratteri (la pagina ha il pulsante *Genera*); si conserva solo come hash PBKDF2-HMAC-SHA256 con sale e
+non si puo' piu' rileggere: annotala o comunicala all'utente. Di ogni utente puoi cambiare ruolo e macchine, impostare una nuova
+password, disattivarlo o eliminarlo. Ruolo, ambito, disattivazione ed eliminazione valgono **subito**, anche per chi e' gia'
+collegato; una nuova password termina anche le sue sessioni aperte. La pagina e' solo dell'amministratore: con la
+sessione di un utente risponde *403*.
+
+**Accedere.** La prima pagina della console chiede nome e password; *Accedi con il token* e' l'ingresso dell'amministratore.
+Un accesso dura `web.session_hours`, finisce con *Esci* e si perde al riavvio dell'agente. Gli accessi falliti vengono
+registrati nel log (mai la password); cinque password sbagliate bloccano quel nome per 30 secondi, raddoppiando a ogni
+errore successivo fino a 15 minuti (il token dell'amministratore non e' toccato); piu' di 30 errori al minuto in totale
+fermano tutti gli accessi per un minuto. La risposta non dice mai se il nome esiste.
+
+**Cio' che un utente limitato non deve vedere** (verificato dai test):
+
+* finding, vulnerabilita' e origini delle altre macchine: non compaiono in elenchi, conteggi e panoramica, e chiederne uno per
+  numero da' lo stesso *non trovato* di un finding che non esiste;
+* **gli incidenti che toccano anche una sola macchina fuori ambito**: un incidente collega le macchine tramite indirizzi e
+  account condivisi e le rivelerebbe; l'utente vede solo gli incidenti interamente nelle sue macchine;
+* la mappa degli attacchi si somma per macchina, quindi i conteggi sono solo quelli delle sue macchine;
+* "risolti in 24 h", lo storico delle mail, le impostazioni e le anteprime dei report non vengono mostrati;
+* analisi e domande lavorano solo sulle sue macchine (una domanda che nomina un'altra macchina resta limitata all'ambito;
+  chiedere esplicitamente un altro `target` e' rifiutato) e un lavoro lo legge solo chi lo ha avviato.
+
+Limiti da conoscere: gli utenti vedono **il testo stesso dei finding** (titolo, evidenze) delle loro macchine, come
+l'amministratore; la console e' HTTP in chiaro su loopback, quindi raggiungila con un tunnel SSH o un proxy TLS prima di dare
+accessi ad altre persone. Se cambi i nomi dei `targets` nello YAML, aggiorna le macchine degli utenti (un nome sconosciuto in
+un ambito non mostra nulla). Il reset del §16.15 mantiene gli utenti.
+
+Provalo: crea un utente in sola lettura limitato a una macchina, entra con lui e controlla che mancino le altre macchine, le
+schede *Impostazioni*, *Report* e *Mail* e i pulsanti per accettare, che un incidente su due macchine non sia in elenco e che
+`curl -H "Authorization: Bearer <suo token di sessione>" http://127.0.0.1:8484/api/findings/<id di un finding di un'altra macchina>` risponda 404.
 
 ---
 
@@ -1467,9 +1724,18 @@ macchine viene inviato: le liste entrano, nulla esce. Insieme predefinito (sosti
 | `firehol_level1` | attacker | FireHOL livello 1 (aggregato di liste affidabili) |
 | `et_compromised` | compromised | Emerging Threats, host compromessi |
 | `blocklist_de_ssh` | attacker | blocklist.de (attaccanti SSH) |
+| `blocklist_de_mail` | attacker | blocklist.de (attaccanti dei server di posta: SMTP, IMAP, POP3) |
+| `blocklist_de_web` | attacker | blocklist.de (attaccanti dei server web) |
+| `sslbl_botnet_c2` | c2 | abuse.ch SSL Blacklist (server di botnet riconosciuti dal certificato TLS) |
+| `cins_badguys` | attacker | CINS Army list (indirizzi che attaccano sensori nel mondo) |
+| `ipsum_level3` | attacker | IPsum level 3 (indirizzi presenti in 3 o piu liste pubbliche) |
+| `greensnow` | attacker | GreenSnow (brute force e scanner) |
+| `binarydefense` | attacker | Binary Defense Artillery ban list |
 
 Sono aggiornate ogni `refresh_every` (12 h); un download fallito o malformato **non sostituisce mai** una lista buona (una
 pagina d'errore HTML viene rifiutata). Un riavvio legge le copie dal disco senza alcuna rete. Solo IPv4.
+
+Oltre alle connessioni, **ogni indirizzo che tocca la macchina nei log** (ssh, web, posta, database, DNS, anche con poche richieste) viene confrontato con le liste. L'AI riceve sempre questi indirizzi in una sezione `hostile_addresses` (lista, categoria, servizi toccati, finding) e ha l'istruzione di collegarli tra i servizi come un unico attore, mai di chiamarli rumore.
 
 Dove si applica il confronto: connessioni in uscita aperte (`ti` compare nell'evidenza con lista e categoria), login riusciti
 e (solo come tag, sono gia' attacchi) brute force, scansioni e attacchi web.
@@ -1479,6 +1745,9 @@ e (solo come tag, sono gia' attacchi) brute force, scansioni e attacchi web.
 | `TI-001` **critical** | una connessione aperta verso un server **C2** |
 | `TI-002` high | una connessione verso un indirizzo delle liste *attacker / compromised / scanner* |
 | `TI-003` **critical** | un **login riuscito** da un indirizzo in lista |
+| `TI-010` medium | **qualsiasi contatto** da un indirizzo in lista (ssh, web, posta, database, dns), anche una sola richiesta: un finding per indirizzo e giorno, con i servizi toccati |
+| `TI-011` high | un indirizzo in lista con **login ssh riusciti** |
+| `TI-012` high | un indirizzo **C2** ha inviato richieste alla macchina |
 
 `dyna_cyber_agent --config agent.yaml --intel-update` scarica subito; `--intel-status` mostra cosa c'e' su disco.
 
@@ -1494,7 +1763,7 @@ analysis:
   explain_updates: {enabled: true, window: 7d}            # §16.1
   incidents: {enabled: true, window: 24h, min_findings: 2}  # §16.2
   peers: {enabled: true, min_group_size: 3, min_share: 0.8} # §16.4 (servono anche i `group:` sui target)
-  logs: {templates: true, max_new_per_cycle: 25}           # §16.6
+  logs: {templates: true, max_new_per_cycle: 25, services: true}  # §16.6; services = log di posta, database e server DNS (§16.16)
   outbound: {beaconing: true, new_countries: true, traffic_spikes: true}  # §16.7
   travel: {enabled: true, max_speed_kmh: 900, min_distance_km: 500}       # §16.8
 vuln: {epss: true, exposure: true}                          # §16.3
@@ -1508,7 +1777,7 @@ fase di apprendimento, non ti sommerge con tutto cio' che la macchina ha sempre 
 dell'agente a questa versione.
 
 `--check` stampa lo stato di ogni parte e avvisa dei gruppi troppo piccoli. I target con `collectors: all` eseguono i tre
-nuovi collector (`peers`, `crossview`, `netflow`); con un elenco esplicito aggiungi quelli che vuoi (`crossview`, `netflow`;
+nuovi collector (`peers`, `crossview`, `netflow`), `correlation`, `containers`, `hardening` e `dns`; con un elenco esplicito aggiungi quelli che vuoi (`crossview`, `netflow`, `correlation`, `containers`, `hardening`, `dns`;
 `peers` richiede anche `group:`). `crossview` richiede `/proc` e `/sys` leggibili (nessun privilegio).
 
 ### 16.11 Come provare ciascuna in sicurezza
@@ -1614,7 +1883,7 @@ motivo e che provocarlo di nuovo resti silenzioso; poi *Riapri* e guarda tornare
 
 ### 16.14 Chiedi all'agente (console)
 
-La scheda **Chiedi all'agente** risponde a domande libere, in italiano o in inglese: *"cosa e' cambiato su web01 da
+La scheda **Assistente AI** (modo *Fai una domanda*) risponde a domande libere, in italiano o in inglese: *"cosa e' cambiato su web01 da
 martedi?"*, *"ci sono stati accessi da paesi nuovi nelle ultime 48 ore?"*, *"what happened yesterday?"*.
 
 Il modello non naviga sulle macchine e non esegue nulla. Prima lavora l'agente, e al modello da' solo il risultato:
@@ -1638,7 +1907,7 @@ Il modello non naviga sulle macchine e non esegue nulla. Prima lavora l'agente, 
 Limiti da conoscere:
 
 * Sa solo quello che l'agente ha registrato: se l'agente era fermo, o un collector ha fallito (compare nei fatti), su
-  quel momento non c'e' nulla. Gli snapshot piu' vecchi di `retention_days` vengono eliminati.
+  quel momento non c'e' nulla. Gli snapshot piu' vecchi di `retention_days` vengono eliminati. Nel database resta solo lo stato piu recente di ogni raccoglitore (e' tutto cio che l'agente rilegge), quindi la dimensione del file dipende da quanto gira sulla macchina, non da quanto tempo l'agente e' acceso; la pagina *Impostazioni* della console mostra la dimensione del file e le righe di ogni tabella, e il log avvisa una volta all'ora se il file supera 1 GB.
 * Con piu' di 40 finding nel periodo il modello vede i piu' gravi; la pagina dice quanti ne ha ricevuti.
 * Ogni domanda e' a se' (nessuna memoria delle precedenti): ripeti macchina e periodo.
 * Un modello locale piccolo puo' comunque leggere male i fatti. Considera la risposta una guida e apri i finding citati.
@@ -1709,7 +1978,7 @@ Prima di cancellare l'agente salva una copia del database accanto all'originale 
 poi svuota tutte le tabelle in una sola transazione e compatta il file. Il popup mostra quante righe sono andate e dove
 sta la copia: **cancellala a mano** quando non ti serve piu' (contiene i vecchi dati).
 
-Restano: i database pubblici (CVE, liste di minacce, posizioni), la configurazione, le chiavi e i token, i file di
+Restano: i database pubblici (CVE, liste di minacce, posizioni), gli utenti della console (§15.2), la configurazione, le chiavi e i token, i file di
 log. Ricomincia da zero: la baseline impara di nuovo (le regole di "novita'" restano mute durante `baseline.learning`),
 incidenti, mappa e storico sono vuoti. L'agente continua a girare; il suo stato in memoria (per esempio i processi gia'
 visti) si pulisce **riavviando il servizio**, cosa da fare dopo un reset.
@@ -1719,5 +1988,68 @@ sparisca dall'elenco; rimuovilo e controlla che torni alla raccolta successiva. 
 rifiuto. Metti in pausa le mail per 1 h, lancia una simulazione (§16.12) e controlla che non parta nulla, poi premi
 *Riprendi* e controlla che parta. Infine fai il reset mantenendo i filtri: i contatori vanno a zero, i filtri restano, la
 copia esiste e la console continua a funzionare.
+
+### 16.16 Posta, database, DNS e login web
+
+L'agente tiene d'occhio anche i servizi che un server espone oltre a SSH e al server web. Legge i loro **log** (e, per la posta,
+facoltativamente gli **header** dei messaggi) e archivia i risultati con lo stesso meccanismo di tutto il resto: finding con tag MITRE e
+rimedio, mappa degli attacchi, scheda *Servizi* della console (§15).
+
+| Servizio | Dove legge (autorilevato, solo se il file esiste) | Cosa trova | Regole |
+|---|---|---|---|
+| Posta: dovecot, postfix | `/var/log/mail.log`, `/var/log/maillog` | tentativi di indovinare le password delle caselle (IMAP, POP3, SMTP), un accesso riuscito dopo i fallimenti, una casella letta da un paese nuovo o da un indirizzo in lista, tentativi di open relay, raccolta di indirizzi, fallimenti SPF/DKIM/DMARC | `MAIL-001..010` |
+| Header della posta | le cartelle Maildir `new` indicate in `mail_dirs` (**facoltativo**) | mittente che dichiara un tuo dominio ma non supera SPF/DMARC, domini che imitano il tuo (`examp1e.com`, `rnycompany.com`, stesso nome con un altro TLD), un nome visualizzato che contiene un altro indirizzo, un indirizzo d'origine nascosto dietro un relay, risposta a un altro dominio | `MAILH-001..006` |
+| Database | `/var/log/mysql/error.log`, `mysqld.log`, MariaDB; `/var/log/postgresql/postgresql-*.log`; Redis; MongoDB (`mongod.log`) | accessi falliti e forza bruta (account amministratore segnalati), istruzioni con schemi di SQL injection, raffiche di errori di sintassi, attacchi cross-protocol a Redis, host bloccati per errori di connessione | `DB-001..006` |
+| Server DNS | `/var/log/named/*.log`, `/var/log/unbound/unbound.log`, `/var/log/dnsmasq.log`, oppure il syslog combinato se c'e' un server DNS installato | risposte che sembrano avvelenamento della cache, rebinding, validazione DNSSEC fallita, query esterne rifiutate, tunnel (nomi lunghissimi, tipo NULL), raffiche di query ANY | `DNS-001..006` |
+| Configurazione DNS locale (collector `dns`) | `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/dnsmasq.conf` e `.d/` | un nuovo resolver pubblico che non e' tra quelli noti, servizi noti (mirror, siti di codice, produttori) fissati in `hosts` o riscritti in dnsmasq, moduli insoliti nell'ordine dei servizi di nomi | `DNS-010..013` |
+| Login alle applicazioni web | ogni access log e **error log** di nginx e Apache (vedi sotto) | POST verso le pagine di login (`wp-login.php`, `xmlrpc.php`, `/login`...) da un indirizzo solo, da tanti insieme (botnet), un redirect dopo molti tentativi; inoltre XSS, SSRF e NoSQL injection | `LOG-070..075` |
+| Autenticazione HTTP (`.htaccess`, `auth_basic`) | l'error log del server web | 5 o piu fallimenti da un indirizzo in 10 minuti; l'evidenza nomina gli account provati, quante password erano sbagliate e quanti account non esistono. Con meno fallimenti restano comunque nella scheda dell'indirizzo e nella sezione *Login web* della scheda Servizi, con il nome dell'account | `LOG-076` |
+
+**Non deve mai rallentare la macchina.** Cosa garantisce il progetto:
+
+* *Disco e CPU.* Si leggono solo i byte aggiunti dall'ultima volta (offset nel database, rotazione gestita), al massimo 1 MB per file e per ciclo per questi
+  log (4 MB per auth e web), tutto in un'unica richiesta. Una macchina senza il servizio paga una sonda leggera ogni pochi minuti e nient'altro. Un syslog combinato viene
+  analizzato per posta o DNS solo se esiste la cartella di configurazione del servizio (`/etc/postfix`, `/etc/dovecot`, `/etc/dnsmasq.d`, `/etc/unbound`, `/etc/bind`...), e mai due volte.
+* *Memoria.* Ogni finestra e ogni tabella ha un tetto (5000 chiavi, 200 osservazioni e 500 indirizzi per ciclo); le voci piu' vecchie scadono dopo la finestra di 10 minuti.
+* *Database.* Si salvano solo aggregati: contatori per indirizzo, giorno e servizio (conservati 400 giorni) e **un finding per attacco al giorno** che conta le ripetizioni.
+  Le righe di log grezze non si salvano; i valori letterali SQL vengono sostituiti da `?` prima di conservare un'istruzione; oggetto e corpo dei messaggi non si leggono mai.
+* *Rete.* Non si sonda nulla: nessuna query al server DNS o di posta, nessuna connessione ai database. Via SSH i byte dei log attraversano il collegamento come gia' facevano, entro i tetti sopra.
+* *Header della posta* facoltativi. Il costo e' un `stat` per cartella e per ciclo; una cartella si elenca solo se la sua data di modifica e' cambiata; si leggono al massimo 40 messaggi
+  nuovi per ciclo (dal piu' vecchio, nessuno viene saltato) e solo i primi 16 KB. Una casella non viene mai riletta dall'inizio: l'agente parte dal momento in cui la vede la prima volta.
+
+`analysis.logs.services: false` spegne la lettura di tutti questi log. Il collector degli header e' spento se un target non ha `mail_dirs`.
+
+```yaml
+analysis:
+  logs: {templates: true, services: true}          # log di posta, database e server DNS, se esistono
+targets:
+  - name: mx1
+    transport: local
+    # log_paths: [mail:/var/log/mail.log, postgres:/var/log/postgresql/postgresql-15-main.log, dns:/var/log/dnsmasq.log]   # solo per cambiare l'autorilevamento
+    mail_dirs: ["/var/vmail/*/*/Maildir/new"]      # facoltativo: analisi degli header (formato Maildir; jolly ammessi)
+    mail_domains: [example.com]                    # i domini gestiti da questo server (controlli su falsificazione e domini simili)
+```
+
+**I server web non richiedono configurazione.** L'agente elenca `/var/log/nginx`, `/var/log/apache2` e `/var/log/httpd` e legge ogni file `*log`: gli access log (anche quello di un virtual host, come `site8443-access.log` o `shop.log`) e gli error log, che danno l'account provato e il motivo (*Password Mismatch*, *user not found*) di un login `.htaccess` / `auth_basic` fallito. Al massimo 20 file per cartella, solo il nuovo, 4 MB per access log e 1 MB per error log a ogni giro; le copie ruotate e compresse (`.1`, `.gz`, `-20261101`) e i log di audit o TLS (`modsec_audit.log`, `ssl_request_log`...) non vengono mai letti. Un log altrove si aggiunge con `log_paths` (`web:/srv/logs/*.access.log`). L'agente vede da quale indirizzo arriva la richiesta, non su quale porta: un sito su porta non standard e' coperto purche il suo log sia in queste cartelle.
+
+I prefissi di `log_paths` sono `auth:`, `web:`, `kernel:`, `syslog:`, `mail:`, `dns:`, `mysql:`, `postgres:`, `redis:` e `mongodb:`; senza prefisso l'agente
+indovina dal nome del file. Con `collectors: all` gira il collector `dns`; con un elenco esplicito aggiungi `dns` e, se lo usi, `mailhdr`.
+
+**Cosa devono scrivere i servizi controllati perche' l'agente veda qualcosa.** L'agente legge cio' che esiste, non puo' inventarlo:
+
+* PostgreSQL: metti l'indirizzo del client nel prefisso delle righe (`log_line_prefix = '%m [%p] user=%u,db=%d,client=%h '`), altrimenti i fallimenti non hanno una provenienza; l'istruzione di un errore viene registrata di default (`log_min_error_statement = error`), ed e' cio' che rende visibile l'injection.
+* MySQL/MariaDB: gli accessi falliti compaiono nel log degli errori (MariaDB: `log_warnings=2`; MySQL 8: `log_error_verbosity=2` o 3). Quel log non contiene le istruzioni: l'injection si giudica dall'access log web e da PostgreSQL.
+* DNS: dnsmasq (`log-queries` e `log-facility=/var/log/dnsmasq.log`) e unbound (`log-queries: yes`) registrano ogni query, che serve al rilevamento di tunnel e raffiche ANY; su un resolver molto carico registrare le query ha un costo suo, quindi attivalo dove vuoi quel rilevamento. Le anomalie (rebinding, errori DNSSEC, risposte falsificate) non richiedono il log delle query.
+* Header della posta: il server ricevente deve scrivere `Authentication-Results` (lo fanno opendkim/opendmarc/Rspamd/SpamAssassin) o `Received-SPF`; senza, l'agente vede comunque i domini simili, i nomi visualizzati ingannevoli e le risposte a un altro dominio, ma non i verdetti SPF/DKIM/DMARC. **Riporta cio' che ha deciso il tuo server, non riverifica** (servirebbero query DNS).
+
+**Console.** La scheda *Servizi* mostra una scheda per servizio (accessi falliti, riusciti, rifiuti), l'attivita' per giorno e servizio, i finding aperti di ciascun servizio e una tabella degli
+indirizzi piu' attivi con paese, proprietario della rete (hosting/cloud e' evidenziato) e i nomi che hanno provato. Un utente limitato ad alcune macchine vede solo i conteggi di quelle macchine.
+
+**Cosa non fa.**
+
+* L'avvelenamento o l'iniezione DNS *sul filo* richiede la cattura dei pacchetti, che costerebbe CPU e non e' adatta a una lettura in sola lettura: l'agente vede quelli che il server DNS stesso registra, piu' le manomissioni della configurazione locale.
+* I tentativi di login web si giudicano dall'URL e dalla risposta: l'access log non ha il corpo della richiesta, e WordPress risponde 200 a un login fallito e 302 a uno riuscito (le altre applicazioni differiscono, quindi un redirect e' segnalato come "possibile successo", non come un fatto).
+* L'analisi degli header richiede il formato Maildir e guarda `new/`; un messaggio gia' spostato in `cur/` da un programma di posta prima del ciclo successivo (5 min) non si vede. Il riconoscimento dei domini simili confronta il nome di secondo livello con il tuo: non coglie ogni trucco.
+* L'injection nei database richiede l'istruzione nel log (PostgreSQL si', log errori di MySQL no); un'applicazione web vulnerabile attaccata solo con corpi POST compare nel log del database, non in quello web.
 
 ---

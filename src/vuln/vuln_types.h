@@ -29,6 +29,12 @@ struct KevEntry {
   std::vector<std::string> cwes;
 };
 
+// What the CISA KEV catalog says an exploited CVE affects ("vendorProject" / "product"): free text, no versions.
+struct KevProduct {
+  std::string cve, vendor, product;
+  int64_t added = 0;
+};
+
 struct EpssRow {
   std::string cve;
   double score = 0, percentile = 0;  // score: probability (0..1) of exploitation activity in the next 30 days

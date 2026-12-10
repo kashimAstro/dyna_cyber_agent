@@ -41,6 +41,8 @@ ui-check: ## syntax-check the JavaScript of the web console (needs node)
 	@command -v node >/dev/null || { echo "node not installed: skipped"; exit 0; }
 	@python3 -I -c "import re;s=open('web/index.html').read().replace('/*WORLD_DATA*/',open('web/world_data.js').read());open('$(BUILD_DIR)/ui_check.js','w').write(re.search(r'<script>(.*)</script>',s,re.S).group(1))"
 	@node --check $(BUILD_DIR)/ui_check.js && echo "web console JavaScript: ok"
+	@python3 -I -c "import re;s=open('web/admin.html').read();open('$(BUILD_DIR)/ui_check_admin.js','w').write(re.search(r'<script>(.*)</script>',s,re.S).group(1))"
+	@node --check $(BUILD_DIR)/ui_check_admin.js && echo "users page JavaScript: ok"
 
 check: build ## validate CONFIG and the rules (no collection, no network)
 	$(BIN) --config $(CONFIG) --check
